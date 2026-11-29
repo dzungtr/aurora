@@ -502,6 +502,14 @@
 .aur-sesspage__count { font-size: 13px; color: var(--text-light); }
 .aur-sesspage__sub { margin: 0 0 22px; font-size: 13px; color: var(--text-light); }
 
+.aur-reindex { display: flex; align-items: center; gap: 12px; margin: -10px 0 22px; font-size: 13px; color: var(--text-light); }
+.aur-reindex__btn {
+  padding: 4px 12px; font: inherit; color: var(--text-body); background: var(--e1);
+  border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+}
+.aur-reindex__btn:hover:not(:disabled) { border-color: var(--hair-strong); }
+.aur-reindex__btn:disabled { opacity: .55; cursor: default; }
+
 .aur-sesslist { display: flex; flex-direction: column; gap: 10px; width: 100%; }
 .aur-sessrow {
   display: flex; align-items: center; gap: 12px; padding: 14px 16px;

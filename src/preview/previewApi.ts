@@ -32,6 +32,18 @@ export interface Artifact extends ArtifactMeta {
   content: string;
 }
 
+/** Search index status (GET /api/preview/index); mirrors the server's IndexStatus. */
+export interface IndexStatus {
+  state: "idle" | "running";
+  total: number;
+  indexed: number;
+  embedded: number;
+  pending: number;
+  model: string | null;
+  images: boolean;
+  last_error: string | null;
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
@@ -43,6 +55,15 @@ async function handle<T>(res: Response): Promise<T> {
 export const previewApi = {
   async listSessions(): Promise<SessionWithCount[]> {
     return handle(await fetch("/api/preview/sessions"));
+  },
+
+  async getIndexStatus(): Promise<IndexStatus> {
+    return handle(await fetch("/api/preview/index"));
+  },
+
+  /** Start a Reindex (a no-op while one is running); resolves with the status. */
+  async reindex(): Promise<IndexStatus> {
+    return handle(await fetch("/api/preview/index/reindex", { method: "POST" }));
   },
 
   async listArtifacts(sessionId: string): Promise<ArtifactMeta[]> {

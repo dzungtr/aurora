@@ -310,6 +310,26 @@ export function createServer(port: number, options: ServerOptions = {}) {
           }
         },
       },
+      "/api/preview/index": {
+        async GET() {
+          if (!searchStack) return errorResponse(503, "Search unavailable");
+          try {
+            return Response.json(await searchStack.indexer.status());
+          } catch (err) {
+            return handleError(err);
+          }
+        },
+      },
+      "/api/preview/index/reindex": {
+        async POST() {
+          if (!searchStack) return errorResponse(503, "Search unavailable");
+          try {
+            return Response.json(await searchStack.indexer.reindex(), { status: 202 });
+          } catch (err) {
+            return handleError(err);
+          }
+        },
+      },
       "/api/preview/sessions": {
         async GET() {
           try {

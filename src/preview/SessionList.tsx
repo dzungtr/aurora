@@ -10,6 +10,7 @@ import { onArtifactEvent } from "./liveSocket";
 import { Icon } from "../components/Icon";
 import { PreviewTopBar } from "./PreviewTopBar";
 import { groupSessions } from "./sessionGroups";
+import { ReindexControl } from "./ReindexControl";
 
 const TOOLS = ["push_markdown", "push_mermaid", "push_image", "push_video", "push_audio", "push_chart"];
 
@@ -106,6 +107,7 @@ export function SessionList() {
               )}
             </div>
             <p className="aur-sesspage__sub">Artifacts pushed by connected agents. Newest activity first.</p>
+            <ReindexControl />
 
             {error && <p className="aur-preview__error">{error}</p>}
             {sessions === null && !error && <p className="aur-preview__empty">Loading…</p>}
