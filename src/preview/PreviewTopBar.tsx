@@ -11,8 +11,10 @@ import { ThemeToggle } from "../components/ThemeToggle";
 import { totalUnread, useUnreadCounts } from "./unreadStore";
 import { useChannels } from "./channelStore";
 import { feedUnread } from "./feedModel";
+import { SearchBox, type SearchScope } from "./SearchBox";
 
-export function PreviewTopBar({ active }: { active: "feed" | "artifacts" }) {
+/** `searchScope` is opt-in per page: a page that passes none gets no search box. */
+export function PreviewTopBar({ active, searchScope }: { active: "feed" | "artifacts"; searchScope?: SearchScope }) {
   const counts = useUnreadCounts();
   const unread = totalUnread(counts);
   const feedBadge = feedUnread(counts, useChannels());
@@ -45,6 +47,10 @@ export function PreviewTopBar({ active }: { active: "feed" | "artifacts" }) {
           {unread > 0 && <span className="aur-preview__navbadge">{unread}</span>}
         </a>
       </nav>
+
+      {searchScope && (
+        <SearchBox key={searchScope.kind === "session" ? searchScope.id : "all"} scope={searchScope} />
+      )}
 
       <div className="aur-spacer" />
 
