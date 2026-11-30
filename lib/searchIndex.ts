@@ -51,7 +51,7 @@ export interface ChunkHit {
   title: string;
   session_title: string;
   updated_at: string;
-  /** What matched: a text chunk, or (semantic slice) an image vector. Keyword hits are always "text". */
+  /** What matched: a text chunk, or an image vector (then `text` is the title). Keyword hits are always "text". */
   kind: "text" | "image";
   text: string;
 }
@@ -234,18 +234,38 @@ export class SearchIndex {
   }
 
   /**
-   * Semantic matches, best (cosine) first, at most `limit` chunks. Only
-   * vectors made by `model` and of the query's length are compared, in process.
+   * Record an image's unit-normalised vector, made by `model` from its bytes.
+   * Returns false and writes nothing when the artifact is gone or its stored
+   * content hash differs from `content_hash` (it changed while the embed was
+   * in flight).
+   */
+  setImageVector(session_id: string, artifact_id: string, content_hash: string, model: string, vector: Float32Array): boolean {
+    const { changes } = this.db
+      .query(
+        "UPDATE artifacts SET image_model = ?, image_vector = ? WHERE session_id = ? AND artifact_id = ? AND content_hash = ?"
+      )
+      .run(model, toBlob(vector), session_id, artifact_id, content_hash);
+    return changes > 0;
+  }
+
+  /**
+   * Semantic matches, best (cosine) first, at most `limit` entries: chunk
+   * vectors and image vectors share one ranked list (an image entry has kind
+   * "image" and its title as text). Only vectors made by `model` and of the
+   * query's length are compared, in process.
    */
   vectorSearch(queryVector: Float32Array, model: string, filter: SearchFilter, limit: number): ChunkHit[] {
     const where = ["a.text_model = ?", "c.vector IS NOT NULL"];
+    const imageWhere = ["a.image_model = ?", "a.image_vector IS NOT NULL"];
     const params: string[] = [model];
     if (filter.session_id !== undefined) {
       where.push("c.session_id = ?");
+      imageWhere.push("a.session_id = ?");
       params.push(filter.session_id);
     }
     if (filter.type !== undefined) {
       where.push("a.type = ?");
+      imageWhere.push("a.type = ?");
       params.push(filter.type);
     }
     const rows = this.db
@@ -262,6 +282,23 @@ export class SearchIndex {
       if (candidate.length !== queryVector.length) continue;
       scored.push({ id, score: dot(queryVector, candidate), hit: { ...rest, kind: "text" } });
     }
+    const imageRows = this.db
+      .query(
+        `SELECT a.session_id, a.artifact_id, a.type, a.title, a.session_title, a.updated_at, a.image_vector AS vector
+         FROM artifacts a
+         WHERE ${imageWhere.join(" AND ")}`
+      )
+      .all(...params) as (Omit<ChunkHit, "kind" | "text"> & { vector: Uint8Array })[];
+    for (const { vector, ...rest } of imageRows) {
+      const candidate = fromBlob(vector);
+      if (candidate.length !== queryVector.length) continue;
+      // On a tie a chunk outranks an image.
+      scored.push({
+        id: Number.MAX_SAFE_INTEGER,
+        score: dot(queryVector, candidate),
+        hit: { ...rest, kind: "image", text: rest.title },
+      });
+    }
     scored.sort((a, b) => b.score - a.score || a.id - b.id);
     return scored.slice(0, limit).map((s) => s.hit);
   }
@@ -272,8 +309,9 @@ export class SearchIndex {
   }
 
   /**
-   * Indexed artifacts, and those embedded for `model`. `imagesEnabled` is
-   * accepted for the image slice; text vectors alone decide `embedded` here.
+   * Indexed artifacts, and those with text vectors for `model`. The index
+   * does not know an image's size, so the image rule for "embedded" lives in
+   * `Indexer.status()`; `imagesEnabled` is unused here.
    */
   counts(model: string, _imagesEnabled: boolean): { indexed: number; embedded: number } {
     const row = this.db

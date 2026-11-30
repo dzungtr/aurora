@@ -95,13 +95,15 @@ All artifacts are **immutable snapshots** copied into `~/.local/share/aurora/art
 | `AURORA_EMBEDDING_URL` | unset | Base URL of an OpenAI-compatible embeddings endpoint, including the version path (aurora appends `/embeddings`). Embedding is off unless this and `AURORA_EMBEDDING_MODEL` are both set |
 | `AURORA_EMBEDDING_MODEL` | unset | Embedding model name sent to that endpoint |
 | `AURORA_EMBEDDING_API_KEY` | unset | Optional; sent as a bearer token when set |
-| `AURORA_EMBEDDING_IMAGES` | off | `true` enables image embedding (reserved; no effect yet) |
+| `AURORA_EMBEDDING_IMAGES` | off | `true` enables image embedding (see below); any other value is off. The embedding model must be multimodal |
 
 #### Semantic search
 
 Search always works from keywords. Setting the embedding variables adds semantic matching: aurora embeds artifact text in the background after each push and during **Reindex**, and `search_artifacts` and the search route then merge keyword and vector results (`mode: "hybrid"`). If the endpoint is not configured, is unreachable or slower than 3 seconds, or nothing is embedded yet, search answers from keywords and says why. A failed embed is not retried by itself; click **Reindex** on the session list to retry it, and after changing `AURORA_EMBEDDING_MODEL` to re-embed everything.
 
 **Privacy:** with embedding configured, artifact text is sent to the endpoint you choose. Nothing is sent when the variables are unset. The variables are read once at startup, and are separate from `OPENROUTER_API_KEY` on purpose, so enabling image generation never sends artifact text anywhere.
+
+**Image search:** with `AURORA_EMBEDDING_IMAGES=true`, each image artifact of at most **4 MiB** is also embedded from its bytes, so a text query can find an image by what it shows. The same model embeds text, queries and images, so it must accept image input (for example `google/gemini-embedding-2-preview` on OpenRouter; a text-only model answers an error and the image stays pending). **Image bytes are sent to the embedding endpoint**, inline as a base64 data URL, one image per request. Images over 4 MiB, and every image while the flag is off, are searchable by title only and send nothing. A failed image embed is not retried by itself; **Reindex** retries it and embeds only the images that are missing or were made by another model. Image input is verified against OpenRouter; it is not verified on Ollama.
 
 ```sh
 # Ollama on the host, aurora in a container

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { IMAGE_READ_CAP_BYTES } from "./artifactReads";
 import { chunksFor, embedInput } from "./artifactText";
 import type { ArtifactStore } from "./artifactStore";
 import { INDEX_TIMEOUT_MS, type EmbeddingClient } from "./embeddingClient";
@@ -108,18 +109,30 @@ export class Indexer {
 
   /** Current counts, read from the store and the index. */
   async status(): Promise<IndexStatus> {
-    const keys = new Set((await this.walk()).map(keyOf));
-    const entries = this.index.entries().filter((e) => keys.has(keyOf(e)));
+    const artifacts = await this.walk();
+    const entries = new Map(this.index.entries().map((e) => [keyOf(e), e]));
     const model = this.embedding?.model ?? null;
-    const embedded = model === null ? 0 : entries.filter((e) => e.text_model === model).length;
+    const images = this.embedding?.images ?? false;
+    let indexed = 0;
+    let embedded = 0;
+    for (const artifact of artifacts) {
+      const entry = entries.get(keyOf(artifact));
+      if (!entry) continue;
+      indexed++;
+      // Embedded: title/text vectors made by the configured model and, when an
+      // image vector is wanted for this artifact, an image vector from it too.
+      if (model !== null && entry.text_model === model && (!wantsImageVector(artifact, images) || entry.image_model === model)) {
+        embedded++;
+      }
+    }
     return {
       state: this.reindexRun === null ? "idle" : "running",
-      total: keys.size,
-      indexed: entries.length,
+      total: artifacts.length,
+      indexed,
       embedded,
-      pending: model === null ? 0 : keys.size - embedded,
+      pending: model === null ? 0 : artifacts.length - embedded,
       model,
-      images: this.embedding?.images ?? false,
+      images,
       last_error: this.lastError,
     };
   }
@@ -139,11 +152,13 @@ export class Indexer {
   }
 
   /** Indexable artifacts: sessions most recent first, artifacts in push order. */
-  private async walk(): Promise<{ session_id: string; artifact_id: string }[]> {
-    const out: { session_id: string; artifact_id: string }[] = [];
+  private async walk(): Promise<WalkedArtifact[]> {
+    const out: WalkedArtifact[] = [];
     for (const session of await this.store.listSessions()) {
       for (const meta of await this.store.listArtifacts(session.session_id)) {
-        if (!UNINDEXED_TYPES.has(meta.type)) out.push({ session_id: session.session_id, artifact_id: meta.artifact_id });
+        if (!UNINDEXED_TYPES.has(meta.type)) {
+          out.push({ session_id: session.session_id, artifact_id: meta.artifact_id, type: meta.type, size: meta.size });
+        }
       }
     }
     return out;
@@ -203,7 +218,44 @@ export class Indexer {
       // False when the artifact changed or was deleted while the embed was in flight: the vectors are stale.
       this.index.setTextVectors(session_id, artifact_id, hash, this.embedding.model, vectors);
     }
+    if (
+      this.embedding !== null &&
+      wantsImageVector(meta, this.embedding.images) &&
+      this.index.entry(session_id, artifact_id)?.image_model !== this.embedding.model
+    ) {
+      await this.embedImageBytes(session_id, artifact_id, meta, hash, this.embedding);
+    }
   }
+
+  /** One image, one request; a failure propagates to `indexArtifact`, which logs and counts it (no retry, D12). */
+  private async embedImageBytes(
+    session_id: string,
+    artifact_id: string,
+    meta: { mime?: string },
+    hash: string,
+    embedding: EmbeddingClient
+  ): Promise<void> {
+    const path = await this.store.blobPath(session_id, artifact_id);
+    if (path === null) return;
+    const bytes = await Bun.file(path).bytes();
+    // The size in the metadata is the snapshot's; re-check what was actually read.
+    if (bytes.byteLength > IMAGE_READ_CAP_BYTES) return;
+    const vector = await embedding.embedImage(bytes, meta.mime ?? "application/octet-stream", { timeoutMs: INDEX_TIMEOUT_MS });
+    // False when the artifact changed or was deleted while the embed was in flight.
+    this.index.setImageVector(session_id, artifact_id, hash, embedding.model, vector);
+  }
+}
+
+interface WalkedArtifact {
+  session_id: string;
+  artifact_id: string;
+  type: string;
+  size?: number;
+}
+
+/** An image gets a vector from its bytes when image embedding is on and it is within the inline read cap (D9). */
+function wantsImageVector(artifact: { type: string; size?: number }, imagesEnabled: boolean): boolean {
+  return imagesEnabled && artifact.type === "image" && (artifact.size ?? 0) <= IMAGE_READ_CAP_BYTES;
 }
 
 function keyOf(ref: { session_id: string; artifact_id: string }): string {
