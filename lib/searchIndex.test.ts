@@ -119,3 +119,88 @@ describe("SearchIndex", () => {
     expect(third.entries()).toHaveLength(1); // same version: data kept
   });
 });
+
+const vec = (...xs: number[]) => {
+  const n = Math.sqrt(xs.reduce((s, x) => s + x * x, 0));
+  return new Float32Array(xs.map((x) => x / n));
+};
+const twoChunks = [
+  { chunk_no: 0, text: "first chunk" },
+  { chunk_no: 1, text: "second chunk" },
+];
+
+describe("SearchIndex vectors", () => {
+  it("setTextVectors records vectors and the model; returns false and writes nothing on a hash mismatch", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(doc({ chunks: twoChunks }));
+    expect(index.setTextVectors("s1", "a1", "stale-hash", "m1", [vec(1, 0), vec(0, 1)])).toBe(false);
+    expect(index.entries()[0]!.text_model).toBeNull();
+    expect(index.hasVectors("m1")).toBe(false);
+    expect(index.setTextVectors("s1", "a1", "h1", "m1", [vec(1, 0), vec(0, 1)])).toBe(true);
+    expect(index.entries()[0]!.text_model).toBe("m1");
+    expect(index.hasVectors("m1")).toBe(true);
+    expect(index.hasVectors("other")).toBe(false);
+  });
+
+  it("returns false for an artifact that is not in the index, and for a vector count that is not the chunk count", () => {
+    const index = new SearchIndex(freshPath());
+    expect(index.setTextVectors("s1", "gone", "h1", "m1", [vec(1, 0)])).toBe(false);
+    index.upsertArtifact(doc({ chunks: twoChunks }));
+    expect(index.setTextVectors("s1", "a1", "h1", "m1", [vec(1, 0)])).toBe(false);
+    expect(index.hasVectors("m1")).toBe(false);
+  });
+
+  it("a content change discards vectors; the same hash keeps them", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(doc());
+    index.setTextVectors("s1", "a1", "h1", "m1", [vec(1, 0)]);
+    index.upsertArtifact(doc());
+    expect(index.hasVectors("m1")).toBe(true);
+    index.upsertArtifact(doc({ content_hash: "h2" }));
+    expect(index.hasVectors("m1")).toBe(false);
+    expect(index.entries()[0]!.text_model).toBeNull();
+  });
+
+  it("vectorSearch ranks chunks by cosine, best first, within filters and the limit", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(doc({ artifact_id: "near", content_hash: "n", chunks: [{ chunk_no: 0, text: "near text" }] }));
+    index.upsertArtifact(doc({ artifact_id: "mid", content_hash: "m", chunks: [{ chunk_no: 0, text: "mid text" }] }));
+    index.upsertArtifact(doc({ artifact_id: "far", session_id: "s2", type: "mermaid", content_hash: "f", chunks: [{ chunk_no: 0, text: "far text" }] }));
+    index.setTextVectors("s1", "near", "n", "m1", [vec(1, 0.1)]);
+    index.setTextVectors("s1", "mid", "m", "m1", [vec(1, 1)]);
+    index.setTextVectors("s2", "far", "f", "m1", [vec(0, 1)]);
+    const q = vec(1, 0);
+    const hits = index.vectorSearch(q, "m1", {}, 10);
+    expect(hits.map((h) => h.artifact_id)).toEqual(["near", "mid", "far"]);
+    expect(hits[0]).toMatchObject({ session_id: "s1", type: "markdown", title: "Retention", kind: "text", text: "near text" });
+    expect(index.vectorSearch(q, "m1", { session_id: "s2" }, 10).map((h) => h.artifact_id)).toEqual(["far"]);
+    expect(index.vectorSearch(q, "m1", { type: "markdown" }, 10).map((h) => h.artifact_id)).toEqual(["near", "mid"]);
+    expect(index.vectorSearch(q, "m1", {}, 2).map((h) => h.artifact_id)).toEqual(["near", "mid"]);
+  });
+
+  it("vectorSearch never compares against vectors from another model, nor of another length", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(doc());
+    index.setTextVectors("s1", "a1", "h1", "old-model", [vec(1, 0)]);
+    expect(index.vectorSearch(vec(1, 0), "new-model", {}, 10)).toEqual([]);
+    expect(index.vectorSearch(vec(1, 0, 0), "old-model", {}, 10)).toEqual([]);
+  });
+
+  it("counts reports indexed and embedded-for-the-model artifacts", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(doc());
+    index.upsertArtifact(doc({ artifact_id: "a2", content_hash: "h2" }));
+    index.setTextVectors("s1", "a1", "h1", "m1", [vec(1, 0)]);
+    expect(index.counts("m1", false)).toEqual({ indexed: 2, embedded: 1 });
+    expect(index.counts("m2", false)).toEqual({ indexed: 2, embedded: 0 });
+  });
+
+  it("removing an artifact removes its vectors", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(doc());
+    index.setTextVectors("s1", "a1", "h1", "m1", [vec(1, 0)]);
+    index.removeArtifact("s1", "a1");
+    expect(index.hasVectors("m1")).toBe(false);
+    expect(index.vectorSearch(vec(1, 0), "m1", {}, 10)).toEqual([]);
+  });
+});

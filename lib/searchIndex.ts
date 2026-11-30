@@ -191,6 +191,97 @@ export class SearchIndex {
     return rows.map((row) => ({ ...row, kind: "text" as const }));
   }
 
+  /** The stored state of one artifact, or null when it is not indexed. */
+  entry(session_id: string, artifact_id: string): IndexEntry | null {
+    return (
+      (this.db
+        .query(
+          "SELECT session_id, artifact_id, type, content_hash, text_model, image_model FROM artifacts WHERE session_id = ? AND artifact_id = ?"
+        )
+        .get(session_id, artifact_id) as IndexEntry | null) ?? null
+    );
+  }
+
+  /**
+   * Record one unit-normalised vector per chunk, made by `model`. Returns
+   * false and writes nothing when the artifact is gone, its stored content
+   * hash differs from `content_hash` (it changed while the embed was in
+   * flight), or `vectors` does not match its chunk count.
+   */
+  setTextVectors(
+    session_id: string,
+    artifact_id: string,
+    content_hash: string,
+    model: string,
+    vectors: Float32Array[]
+  ): boolean {
+    return this.db.transaction((): boolean => {
+      const stored = this.db
+        .query("SELECT content_hash FROM artifacts WHERE session_id = ? AND artifact_id = ?")
+        .get(session_id, artifact_id) as { content_hash: string } | null;
+      if (stored === null || stored.content_hash !== content_hash) return false;
+      const chunks = this.db
+        .query("SELECT id FROM chunks WHERE session_id = ? AND artifact_id = ? ORDER BY chunk_no")
+        .all(session_id, artifact_id) as { id: number }[];
+      if (chunks.length !== vectors.length) return false;
+      const update = this.db.query("UPDATE chunks SET vector = ? WHERE id = ?");
+      chunks.forEach((chunk, i) => update.run(toBlob(vectors[i]!), chunk.id));
+      this.db
+        .query("UPDATE artifacts SET text_model = ? WHERE session_id = ? AND artifact_id = ?")
+        .run(model, session_id, artifact_id);
+      return true;
+    })();
+  }
+
+  /**
+   * Semantic matches, best (cosine) first, at most `limit` chunks. Only
+   * vectors made by `model` and of the query's length are compared, in process.
+   */
+  vectorSearch(queryVector: Float32Array, model: string, filter: SearchFilter, limit: number): ChunkHit[] {
+    const where = ["a.text_model = ?", "c.vector IS NOT NULL"];
+    const params: string[] = [model];
+    if (filter.session_id !== undefined) {
+      where.push("c.session_id = ?");
+      params.push(filter.session_id);
+    }
+    if (filter.type !== undefined) {
+      where.push("a.type = ?");
+      params.push(filter.type);
+    }
+    const rows = this.db
+      .query(
+        `SELECT c.id, c.session_id, c.artifact_id, a.type, a.title, a.session_title, a.updated_at, c.text, c.vector
+         FROM chunks c
+         JOIN artifacts a ON a.session_id = c.session_id AND a.artifact_id = c.artifact_id
+         WHERE ${where.join(" AND ")}`
+      )
+      .all(...params) as (Omit<ChunkHit, "kind"> & { id: number; vector: Uint8Array })[];
+    const scored: { id: number; score: number; hit: ChunkHit }[] = [];
+    for (const { id, vector, ...rest } of rows) {
+      const candidate = fromBlob(vector);
+      if (candidate.length !== queryVector.length) continue;
+      scored.push({ id, score: dot(queryVector, candidate), hit: { ...rest, kind: "text" } });
+    }
+    scored.sort((a, b) => b.score - a.score || a.id - b.id);
+    return scored.slice(0, limit).map((s) => s.hit);
+  }
+
+  /** True when any artifact has chunk vectors made by `model`. */
+  hasVectors(model: string): boolean {
+    return this.db.query("SELECT 1 FROM artifacts WHERE text_model = ? LIMIT 1").get(model) !== null;
+  }
+
+  /**
+   * Indexed artifacts, and those embedded for `model`. `imagesEnabled` is
+   * accepted for the image slice; text vectors alone decide `embedded` here.
+   */
+  counts(model: string, _imagesEnabled: boolean): { indexed: number; embedded: number } {
+    const row = this.db
+      .query("SELECT COUNT(*) AS indexed, COALESCE(SUM(text_model = ?), 0) AS embedded FROM artifacts")
+      .get(model) as { indexed: number; embedded: number };
+    return row;
+  }
+
   private deleteArtifactRows(session_id: string, artifact_id: string): void {
     this.db
       .query(
@@ -200,6 +291,22 @@ export class SearchIndex {
     this.db.query("DELETE FROM chunks WHERE session_id = ? AND artifact_id = ?").run(session_id, artifact_id);
     this.db.query("DELETE FROM artifacts WHERE session_id = ? AND artifact_id = ?").run(session_id, artifact_id);
   }
+}
+
+/** Little-endian Float32 bytes (every platform bun runs on is little-endian). */
+function toBlob(v: Float32Array): Uint8Array {
+  return new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+}
+
+function fromBlob(blob: Uint8Array): Float32Array {
+  // Copy: the blob's offset inside its buffer need not be 4-byte aligned.
+  return new Float32Array(blob.buffer.slice(blob.byteOffset, blob.byteOffset + blob.byteLength));
+}
+
+function dot(a: Float32Array, b: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i]! * b[i]!;
+  return sum;
 }
 
 /**
