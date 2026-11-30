@@ -93,7 +93,7 @@ export function SessionList() {
 
   return (
     <div className="aur-preview">
-      <PreviewTopBar active="artifacts" />
+      <PreviewTopBar active="artifacts" searchScope={{ kind: "all" }} />
 
       <div className="aur-preview__body">
         <div className="aur-sesspage">

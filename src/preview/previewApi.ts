@@ -44,6 +44,25 @@ export interface IndexStatus {
   last_error: string | null;
 }
 
+/** One search hit; the client builds the stack-view URL from session_id and artifact_id. */
+export interface SearchHit {
+  session_id: string;
+  session_title: string;
+  artifact_id: string;
+  type: string;
+  title: string;
+  updated_at: string;
+  snippet: string;
+}
+
+/** Response of GET /api/preview/search (`reason` only when mode is "keyword"). */
+export interface SearchResponse {
+  mode: "hybrid" | "keyword";
+  reason?: string;
+  total: number;
+  hits: SearchHit[];
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
@@ -76,6 +95,13 @@ export const previewApi = {
       await fetch(`/api/preview/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`)
     );
     return { ...raw.meta, session_id: raw.session_id, content: raw.content };
+  },
+
+  /** Search artifacts; `session` limits the search to one session. */
+  async search(q: string, session?: string): Promise<SearchResponse> {
+    const params = new URLSearchParams({ q });
+    if (session !== undefined) params.set("session", session);
+    return handle(await fetch(`/api/preview/search?${params}`));
   },
 
   /** Delete one artifact from a session (the session itself stays). */
