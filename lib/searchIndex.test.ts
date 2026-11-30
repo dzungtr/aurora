@@ -204,3 +204,57 @@ describe("SearchIndex vectors", () => {
     expect(index.vectorSearch(vec(1, 0), "m1", {}, 10)).toEqual([]);
   });
 });
+
+describe("SearchIndex image vectors", () => {
+  const imageDoc = (over: Partial<IndexDoc> = {}) =>
+    doc({ artifact_id: "img", type: "image", title: "IMG_0042", content_hash: "ih", chunks: [{ chunk_no: 0, text: "IMG_0042" }], ...over });
+
+  it("setImageVector records the vector and the model; false and nothing written on a hash mismatch or a missing artifact", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(imageDoc());
+    expect(index.setImageVector("s1", "img", "stale", "m1", vec(1, 0))).toBe(false);
+    expect(index.entries()[0]!.image_model).toBeNull();
+    expect(index.vectorSearch(vec(1, 0), "m1", {}, 10)).toEqual([]);
+    expect(index.setImageVector("s1", "img", "ih", "m1", vec(1, 0))).toBe(true);
+    expect(index.entries()[0]!.image_model).toBe("m1");
+    expect(index.setImageVector("s1", "gone", "ih", "m1", vec(1, 0))).toBe(false);
+  });
+
+  it("vectorSearch returns an image vector with kind image, in the same ranked list as chunk vectors", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(doc({ chunks: [{ chunk_no: 0, text: "text hit" }] }));
+    index.upsertArtifact(imageDoc());
+    index.setTextVectors("s1", "a1", "h1", "m1", [vec(1, 1)]);
+    index.setTextVectors("s1", "img", "ih", "m1", [vec(0, 1)]);
+    index.setImageVector("s1", "img", "ih", "m1", vec(1, 0.1));
+    const hits = index.vectorSearch(vec(1, 0), "m1", {}, 10);
+    expect(hits.map((h) => [h.artifact_id, h.kind])).toEqual([
+      ["img", "image"],
+      ["a1", "text"],
+      ["img", "text"],
+    ]);
+    expect(hits[0]).toMatchObject({ type: "image", title: "IMG_0042", session_id: "s1" });
+    expect(index.vectorSearch(vec(1, 0), "m1", { type: "image" }, 10).map((h) => h.kind)).toEqual(["image", "text"]);
+  });
+
+  it("an image vector is never compared with a query from another model or of another length", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(imageDoc());
+    index.setImageVector("s1", "img", "ih", "old-model", vec(1, 0));
+    expect(index.vectorSearch(vec(1, 0), "new-model", {}, 10)).toEqual([]);
+    expect(index.vectorSearch(vec(1, 0, 0), "old-model", {}, 10)).toEqual([]);
+    expect(index.vectorSearch(vec(1, 0), "old-model", {}, 10).map((h) => h.kind)).toEqual(["image"]);
+  });
+
+  it("a content change discards the image vector; removing the artifact removes it", () => {
+    const index = new SearchIndex(freshPath());
+    index.upsertArtifact(imageDoc());
+    index.setImageVector("s1", "img", "ih", "m1", vec(1, 0));
+    index.upsertArtifact(imageDoc({ content_hash: "ih2" }));
+    expect(index.entries()[0]!.image_model).toBeNull();
+    expect(index.vectorSearch(vec(1, 0), "m1", {}, 10)).toEqual([]);
+    index.setImageVector("s1", "img", "ih2", "m1", vec(1, 0));
+    index.removeArtifact("s1", "img");
+    expect(index.vectorSearch(vec(1, 0), "m1", {}, 10)).toEqual([]);
+  });
+});

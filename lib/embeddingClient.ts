@@ -1,7 +1,8 @@
 /**
  * Embedding client (spec #118, D1/D2, ADR-0013): one OpenAI-compatible
- * `POST <base>/embeddings` client covering OpenRouter and Ollama. Text only in
- * this slice. Vector length is never configured — it is whatever arrives.
+ * `POST <base>/embeddings` client covering OpenRouter and Ollama, for text and
+ * (opt-in, D9) single images. Vector length is never configured — it is
+ * whatever arrives.
  */
 
 export interface EmbeddingConfig {
@@ -9,7 +10,7 @@ export interface EmbeddingConfig {
   url: string;
   model: string;
   apiKey?: string;
-  /** Image embedding opt-in (`AURORA_EMBEDDING_IMAGES=true`); not used until the image slice. */
+  /** Image embedding opt-in (`AURORA_EMBEDDING_IMAGES=true`); the model must be multimodal. */
   images: boolean;
 }
 
@@ -70,7 +71,20 @@ export class EmbeddingClient {
     return out;
   }
 
-  private async request(input: string[], timeoutMs: number): Promise<Float32Array[]> {
+  /**
+   * Embed one image from its bytes, sent inline as a base64 data URL (aurora
+   * binds to localhost, so a hosted provider could not fetch an aurora URL).
+   * Precondition: `images` is true. The image is the only input of its
+   * request — mixing it with strings is rejected by providers. Returns a
+   * unit-normalised vector; rejects with `EmbeddingError` like `embedTexts`.
+   */
+  async embedImage(bytes: Uint8Array, mime: string, { timeoutMs }: { timeoutMs: number }): Promise<Float32Array> {
+    const url = `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+    const [vector] = await this.request([{ content: [{ type: "image_url", image_url: { url } }] }], timeoutMs);
+    return vector!;
+  }
+
+  private async request(input: unknown[], timeoutMs: number): Promise<Float32Array[]> {
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (this.config.apiKey) headers.authorization = `Bearer ${this.config.apiKey}`;
     try {

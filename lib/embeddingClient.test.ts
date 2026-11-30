@@ -150,3 +150,74 @@ describe("EmbeddingClient.embedTexts", () => {
     }
   });
 });
+
+describe("EmbeddingClient.embedImage", () => {
+  // Bytes that spell a topic: the fake embeds an image as its decoded bytes read as text.
+  const bytes = new TextEncoder().encode("alpha alpha beta");
+  const imageClient = (extra: { apiKey?: string } = {}) => new EmbeddingClient({ ...fake.config("m-img", extra), images: true });
+
+  it("posts one image object as a base64 data URL, alone in the input, and returns a unit vector", async () => {
+    const vector = await imageClient().embedImage(bytes, "image/png", { timeoutMs: 2000 });
+    expect(fake.requests).toHaveLength(0);
+    expect(fake.malformedRequests).toHaveLength(0);
+    expect(fake.imageRequests).toHaveLength(1);
+    const req = fake.imageRequests[0]!;
+    expect(req.path).toBe("/v1/embeddings");
+    expect(req.body).toEqual({
+      model: "m-img",
+      input: [
+        {
+          content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${Buffer.from(bytes).toString("base64")}` } }],
+        },
+      ],
+      encoding_format: "float",
+    });
+    expect(vector).toBeInstanceOf(Float32Array);
+    expect(norm(vector)).toBeCloseTo(1, 5);
+    expect(Array.from(vector)).toEqual(f32(fake.vectorFor("alpha alpha beta")));
+  });
+
+  it("sends the bearer header only when a key is set", async () => {
+    await imageClient().embedImage(bytes, "image/png", { timeoutMs: 2000 });
+    await imageClient({ apiKey: "secret" }).embedImage(bytes, "image/jpeg", { timeoutMs: 2000 });
+    expect(fake.imageRequests[0]!.authorization).toBeNull();
+    expect(fake.imageRequests[1]!.authorization).toBe("Bearer secret");
+    expect(fake.imageRequests[1]!.mime).toBe("image/jpeg");
+  });
+
+  it("rejects with EmbeddingError carrying the status on a non-2xx response (a text-only model answers 404)", async () => {
+    fake.failImages(404);
+    const err = await imageClient().embedImage(bytes, "image/png", { timeoutMs: 2000 }).catch((e) => e);
+    expect(err).toBeInstanceOf(EmbeddingError);
+    expect(err.status).toBe(404);
+  });
+
+  it("rejects with EmbeddingError on a timeout", async () => {
+    fake.delay(2000);
+    const started = Date.now();
+    const err = await imageClient().embedImage(bytes, "image/png", { timeoutMs: 100 }).catch((e) => e);
+    expect(err).toBeInstanceOf(EmbeddingError);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("rejects with EmbeddingError unless exactly one vector comes back", async () => {
+    const bad = Bun.serve({
+      port: MALFORMED_PORT,
+      hostname: "127.0.0.1",
+      fetch: (req) =>
+        new URL(req.url).pathname === "/two/embeddings"
+          ? Response.json({ data: [{ index: 0, embedding: [1, 0] }, { index: 1, embedding: [0, 1] }] })
+          : Response.json({ data: [{ index: 0, embedding: ["x"] }] }),
+    });
+    try {
+      for (const base of ["two", "nan"]) {
+        const err = await new EmbeddingClient({ url: `http://127.0.0.1:${MALFORMED_PORT}/${base}`, model: "m", images: true })
+          .embedImage(bytes, "image/png", { timeoutMs: 1000 })
+          .catch((e) => e);
+        expect(err).toBeInstanceOf(EmbeddingError);
+      }
+    } finally {
+      bad.stop(true);
+    }
+  });
+});
