@@ -8,9 +8,16 @@ import { previewApi, type IndexStatus } from "./previewApi";
 
 const POLL_MS = 2000;
 
-/** `<indexed> of <total> indexed · embedding off` (embedding is never configured yet). */
+/**
+ * `<indexed> of <total> indexed · <embedded> embedded · model <model>` when an
+ * embedding endpoint is configured (`<pending> pending` appended when above
+ * zero), else `<indexed> of <total> indexed · embedding off`.
+ */
 export function indexStatusLine(status: IndexStatus): string {
-  return `${status.indexed} of ${status.total} indexed · embedding off`;
+  const indexed = `${status.indexed} of ${status.total} indexed`;
+  if (status.model === null) return `${indexed} · embedding off`;
+  const line = `${indexed} · ${status.embedded} embedded · model ${status.model}`;
+  return status.pending > 0 ? `${line} · ${status.pending} pending` : line;
 }
 
 export function ReindexControlView({

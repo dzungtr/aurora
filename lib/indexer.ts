@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { chunksFor } from "./artifactText";
+import { chunksFor, embedInput } from "./artifactText";
 import type { ArtifactStore } from "./artifactStore";
+import { INDEX_TIMEOUT_MS, type EmbeddingClient } from "./embeddingClient";
 import type { LiveBus } from "./liveBus";
 import type { SearchIndex } from "./searchIndex";
 
@@ -35,14 +36,15 @@ const UNINDEXED_TYPES = new Set(["audio", "video"]);
 export interface IndexerOptions {
   store: ArtifactStore;
   index: SearchIndex;
-  /** Embedding client, or null when embedding is off (always null until semantic search lands). */
-  embedding: null;
+  /** Embedding client, or null when embedding is off. */
+  embedding: EmbeddingClient | null;
   log?: (message: string) => void;
 }
 
 export class Indexer {
   private readonly store: ArtifactStore;
   private readonly index: SearchIndex;
+  private readonly embedding: EmbeddingClient | null;
   private readonly log: (message: string) => void;
   /** Tail of the serial work chain: one unit of indexing work runs at a time. */
   private tail: Promise<void> = Promise.resolve();
@@ -55,6 +57,7 @@ export class Indexer {
   constructor(options: IndexerOptions) {
     this.store = options.store;
     this.index = options.index;
+    this.embedding = options.embedding;
     this.log = options.log ?? ((m) => console.error(`indexer: ${m}`));
   }
 
@@ -106,15 +109,17 @@ export class Indexer {
   /** Current counts, read from the store and the index. */
   async status(): Promise<IndexStatus> {
     const keys = new Set((await this.walk()).map(keyOf));
-    const indexed = this.index.entries().filter((e) => keys.has(keyOf(e))).length;
+    const entries = this.index.entries().filter((e) => keys.has(keyOf(e)));
+    const model = this.embedding?.model ?? null;
+    const embedded = model === null ? 0 : entries.filter((e) => e.text_model === model).length;
     return {
       state: this.reindexRun === null ? "idle" : "running",
       total: keys.size,
-      indexed,
-      embedded: 0,
-      pending: 0,
-      model: null,
-      images: false,
+      indexed: entries.length,
+      embedded,
+      pending: model === null ? 0 : keys.size - embedded,
+      model,
+      images: this.embedding?.images ?? false,
       last_error: this.lastError,
     };
   }
@@ -175,16 +180,29 @@ export class Indexer {
       return;
     }
     const session = await this.store.getSession(session_id);
+    const sessionTitle = session?.title ?? session_id;
+    const hash = contentHash(meta, content);
     this.index.upsertArtifact({
       session_id,
       artifact_id,
       type: meta.type,
       title: meta.title,
-      session_title: session?.title ?? session_id,
+      session_title: sessionTitle,
       updated_at: meta.updated_at,
-      content_hash: contentHash(meta, content),
+      content_hash: hash,
       chunks,
     });
+    // Keyword rows are in; only now does anything touch the network. Vectors
+    // are requested when missing or made by another model — an unchanged,
+    // already-embedded artifact costs no request (Reindex relies on this).
+    if (this.embedding !== null && this.index.entry(session_id, artifact_id)?.text_model !== this.embedding.model) {
+      const vectors = await this.embedding.embedTexts(
+        chunks.map((c) => embedInput(sessionTitle, meta.title, c.text)),
+        { timeoutMs: INDEX_TIMEOUT_MS }
+      );
+      // False when the artifact changed or was deleted while the embed was in flight: the vectors are stale.
+      this.index.setTextVectors(session_id, artifact_id, hash, this.embedding.model, vectors);
+    }
   }
 }
 

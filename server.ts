@@ -11,6 +11,7 @@ import { JobRegistry } from "./lib/jobRegistry";
 import { VideoJobService } from "./lib/videoGeneration";
 import { SearchIndex, searchIndexPath } from "./lib/searchIndex";
 import { Indexer } from "./lib/indexer";
+import { EmbeddingClient, loadEmbeddingConfig, type EmbeddingConfig } from "./lib/embeddingClient";
 import { ArtifactSearch, MAX_SEARCH_LIMIT, SEARCH_TYPES, type SearchType } from "./lib/artifactSearch";
 import { validateId } from "./lib/artifactStore";
 
@@ -36,6 +37,14 @@ export interface ServerOptions {
    * once at server start; when absent, generation tools are not registered.
    */
   generation?: GenerationOptions;
+  /**
+   * Embedding config injection point (tests point `url` at a fake endpoint).
+   * `null` turns embedding off. Left out, it is read once from the
+   * AURORA_EMBEDDING_* environment variables; embedding is off unless both
+   * AURORA_EMBEDDING_URL and AURORA_EMBEDDING_MODEL are set. It never keys off
+   * OPENROUTER_API_KEY.
+   */
+  embedding?: EmbeddingConfig | null;
 }
 
 /**
@@ -120,12 +129,13 @@ export function resolvePublicBaseUrl(externalPort: number, publicUrl?: string): 
  * per request, so these are injected into it. An unusable index disables
  * search only; pushes and reads never depend on it.
  */
-function startSearch(store: ArtifactStore, liveBus: LiveBus) {
+function startSearch(store: ArtifactStore, liveBus: LiveBus, embeddingConfig: EmbeddingConfig | null) {
   try {
     const index = new SearchIndex(searchIndexPath(store.baseDir));
-    const indexer = new Indexer({ store, index, embedding: null });
+    const embedding = embeddingConfig === null ? null : new EmbeddingClient(embeddingConfig);
+    const indexer = new Indexer({ store, index, embedding });
     indexer.start(liveBus);
-    return { index, indexer, search: new ArtifactSearch({ index, store }) };
+    return { index, indexer, search: new ArtifactSearch({ index, store, embedding }) };
   } catch (err) {
     console.error("search index unavailable; search disabled:", err);
     return undefined;
@@ -135,7 +145,8 @@ function startSearch(store: ArtifactStore, liveBus: LiveBus) {
 export function createServer(port: number, options: ServerOptions = {}) {
   const artifactStore = new ArtifactStore(options.artifactsDir ?? join(homedir(), ".local/share/aurora/artifacts"));
   const liveBus = new LiveBus();
-  const searchStack = startSearch(artifactStore, liveBus);
+  const embeddingConfig = options.embedding === undefined ? loadEmbeddingConfig(process.env) : options.embedding;
+  const searchStack = startSearch(artifactStore, liveBus, embeddingConfig);
   let generation: GenerationOptions | undefined = options.generation;
   if (generation === undefined && process.env.OPENROUTER_API_KEY) {
     generation = { apiKey: process.env.OPENROUTER_API_KEY, baseUrl: "https://openrouter.ai/api/v1" };
@@ -261,8 +272,16 @@ export function createServer(port: number, options: ServerOptions = {}) {
           try {
             const deleted = await artifactStore.deleteArtifact(sid, aid);
             if (!deleted) return errorResponse(404, "Not found");
-            // Absent in the store, so the indexer drops its entry; queued behind any in-flight work.
-            await searchStack?.indexer.indexArtifact(sid, aid);
+            // The delete never waits on the indexer queue, which can be parked on an
+            // embedding call. Drop the entry now; the queued re-sync then settles
+            // any index write that was already in flight for this artifact.
+            try {
+              searchStack?.index.removeArtifact(sid, aid);
+            } catch (err) {
+              // The index is derived data: its failure never undoes a successful delete.
+              console.error(`search index cleanup failed for ${sid}/${aid}:`, err);
+            }
+            void searchStack?.indexer.indexArtifact(sid, aid);
             return Response.json({ ok: true });
           } catch (err) {
             return handleError(err);

@@ -1,10 +1,12 @@
 import type { ArtifactStore } from "./artifactStore";
 import type { ChunkHit, SearchIndex } from "./searchIndex";
+import { QUERY_TIMEOUT_MS, type EmbeddingClient } from "./embeddingClient";
 
 /**
  * Artifact search (spec #118, D3/D4/D10, ADR-0013): answer a query from the
- * Search index — keyword list, rank fusion, dead-hit filtering, snippets.
- * Keyword mode only until the embedding client lands; every response says so.
+ * Search index — keyword list, vector list, rank fusion, dead-hit filtering,
+ * snippets. Hybrid when a vector list was used; otherwise keyword mode, with
+ * the reason. An embedding problem never becomes an error.
  */
 
 export const SEARCH_TYPES = ["markdown", "mermaid", "chart", "ui", "image"] as const;
@@ -22,6 +24,8 @@ const RRF_K = 60;
 const SNIPPET_CHARS = 200;
 
 export const REASON_NOT_CONFIGURED = "embedding endpoint not configured";
+export const REASON_UNREACHABLE = "embedding endpoint unreachable";
+export const REASON_NO_VECTORS = "no embeddings for the configured model yet; run Reindex";
 
 export interface SearchRequest {
   query: string;
@@ -48,7 +52,7 @@ export interface SearchResponse {
 }
 
 export class ArtifactSearch {
-  constructor(private readonly deps: { index: SearchIndex; store: ArtifactStore }) {}
+  constructor(private readonly deps: { index: SearchIndex; store: ArtifactStore; embedding?: EmbeddingClient | null }) {}
 
   /**
    * Precondition: `query` is non-empty after trimming. `limit` is clamped to
@@ -61,15 +65,33 @@ export class ArtifactSearch {
     const filter = { session_id: request.session_id, type: request.type };
 
     const keywordList = this.deps.index.keywordSearch(query, filter, CANDIDATE_POOL);
-    const candidates = fuse([keywordList]);
+    const semantic = await this.vectorList(query, filter);
+    // Keyword list first: a hit in both lists takes its snippet from the keyword chunk.
+    const candidates = fuse(semantic.list === null ? [keywordList] : [keywordList, semantic.list]);
     const live = await this.dropDead(candidates);
 
     return {
-      mode: "keyword",
-      reason: REASON_NOT_CONFIGURED,
+      mode: semantic.list === null ? "keyword" : "hybrid",
+      ...(semantic.reason === undefined ? {} : { reason: semantic.reason }),
       total: live.length,
       hits: live.slice(0, limit).map((c) => toHit(c.best, query)),
     };
+  }
+
+  /** The vector list, or null with the reason search fell back to keywords. Never rejects. */
+  private async vectorList(
+    query: string,
+    filter: { session_id?: string; type?: string }
+  ): Promise<{ list: ChunkHit[]; reason?: undefined } | { list: null; reason: string }> {
+    const { embedding, index } = this.deps;
+    if (!embedding) return { list: null, reason: REASON_NOT_CONFIGURED };
+    if (!index.hasVectors(embedding.model)) return { list: null, reason: REASON_NO_VECTORS };
+    try {
+      const [queryVector] = await embedding.embedTexts([query], { timeoutMs: QUERY_TIMEOUT_MS });
+      return { list: index.vectorSearch(queryVector!, embedding.model, filter, CANDIDATE_POOL) };
+    } catch {
+      return { list: null, reason: REASON_UNREACHABLE };
+    }
   }
 
   /** Keep candidates whose artifact still exists and is indexable; remove the dead from the index. */

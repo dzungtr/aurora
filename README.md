@@ -92,6 +92,27 @@ All artifacts are **immutable snapshots** copied into `~/.local/share/aurora/art
 | --- | --- | --- |
 | `--port` | `7634` | HTTP + MCP port |
 | `AURORA_HOST` | `127.0.0.1` | Bind address (container images set `0.0.0.0`) |
+| `AURORA_EMBEDDING_URL` | unset | Base URL of an OpenAI-compatible embeddings endpoint, including the version path (aurora appends `/embeddings`). Embedding is off unless this and `AURORA_EMBEDDING_MODEL` are both set |
+| `AURORA_EMBEDDING_MODEL` | unset | Embedding model name sent to that endpoint |
+| `AURORA_EMBEDDING_API_KEY` | unset | Optional; sent as a bearer token when set |
+| `AURORA_EMBEDDING_IMAGES` | off | `true` enables image embedding (reserved; no effect yet) |
+
+#### Semantic search
+
+Search always works from keywords. Setting the embedding variables adds semantic matching: aurora embeds artifact text in the background after each push and during **Reindex**, and `search_artifacts` and the search route then merge keyword and vector results (`mode: "hybrid"`). If the endpoint is not configured, is unreachable or slower than 3 seconds, or nothing is embedded yet, search answers from keywords and says why. A failed embed is not retried by itself; click **Reindex** on the session list to retry it, and after changing `AURORA_EMBEDDING_MODEL` to re-embed everything.
+
+**Privacy:** with embedding configured, artifact text is sent to the endpoint you choose. Nothing is sent when the variables are unset. The variables are read once at startup, and are separate from `OPENROUTER_API_KEY` on purpose, so enabling image generation never sends artifact text anywhere.
+
+```sh
+# Ollama on the host, aurora in a container
+AURORA_EMBEDDING_URL=http://host.docker.internal:11434/v1
+AURORA_EMBEDDING_MODEL=bge-m3
+
+# OpenRouter
+AURORA_EMBEDDING_URL=https://openrouter.ai/api/v1
+AURORA_EMBEDDING_MODEL=google/gemini-embedding-2-preview
+AURORA_EMBEDDING_API_KEY=sk-or-...
+```
 
 Deep links returned by MCP tools use the canonical `/s/<session_id>` form (ADR-0007) and are prefixed with, in order of precedence: `publicUrl` from the generation config (`~/.config/aurora/generation.json`, e.g. a remote ingress URL), then `http://127.0.0.1:<port>`.
 

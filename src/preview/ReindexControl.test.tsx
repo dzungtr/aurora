@@ -22,6 +22,18 @@ describe("indexStatusLine", () => {
   test("reads `<indexed> of <total> indexed · embedding off` when embedding is not configured", () => {
     expect(indexStatusLine(status())).toBe("100 of 102 indexed · embedding off");
   });
+
+  test("reads `<indexed> of <total> indexed · <embedded> embedded · model <model>` when configured", () => {
+    expect(indexStatusLine(status({ model: "bge-m3", embedded: 102, pending: 0, indexed: 102 }))).toBe(
+      "102 of 102 indexed · 102 embedded · model bge-m3"
+    );
+  });
+
+  test("appends `<pending> pending` only when above zero", () => {
+    expect(indexStatusLine(status({ model: "bge-m3", embedded: 90, pending: 12 }))).toBe(
+      "100 of 102 indexed · 90 embedded · model bge-m3 · 12 pending"
+    );
+  });
 });
 
 describe("ReindexControlView", () => {
