@@ -14,7 +14,9 @@ afterAll(() => dom.restore());
 
 describe("search box per page", () => {
   test("session list searches all sessions", () => {
-    expect(renderToStaticMarkup(<SessionList />)).toContain('placeholder="Search all sessions"');
+    const html = renderToStaticMarkup(<SessionList />);
+    expect(html).toContain('placeholder="Search all sessions"');
+    expect(html).toContain("Reindex");
   });
 
   test("stack view searches its own session", () => {
