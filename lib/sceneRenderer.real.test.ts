@@ -124,6 +124,18 @@ describe.skipIf(!url)("createSceneRenderer with a real browser", () => {
     }, 60_000);
   }
 
+  it("bounds what a scene that floods the renderer can report", async () => {
+    const result = await timed(
+      updating(
+        "for (let i = 0; i < 20000; i++) window.postMessage({ aurora: 'scene', type: 'error', message: i + 'x'.repeat(10000) }, '*');"
+      ),
+      [0, 5]
+    );
+    expect(result.errors.length).toBeGreaterThan(0);
+    expect(result.errors.length).toBeLessThanOrEqual(20);
+    for (const { message } of result.errors) expect(message.length).toBeLessThanOrEqual(2000);
+  }, 60_000);
+
   it("gives a scene no network beyond its own files", async () => {
     let hits = 0;
     const outside = Bun.serve({ port: 0, hostname: "0.0.0.0", fetch: () => (hits++, new Response("")) });

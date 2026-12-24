@@ -1,6 +1,7 @@
 import { describe, it, expect } from "bun:test";
 import {
   BrowserUnavailableError,
+  createInbox,
   createSceneRenderer,
   InvalidTimesError,
   loadBrowserUrl,
@@ -111,5 +112,55 @@ describe("createSceneRenderer without a browser", () => {
   it("reports a browser that never answers as unreachable", async () => {
     const render = createSceneRenderer("http://x:1", { connect: () => new Promise(() => {}), connectMs: 20 });
     await expect(render("x", SIZE)).rejects.toBeInstanceOf(BrowserUnavailableError);
+  });
+});
+
+/** A browser whose scene posts whatever `flood` sends after it has drawn. */
+function floodingBrowser(flood: (send: (message: unknown) => void) => void) {
+  let send!: (message: unknown) => void;
+  const page = {
+    setViewport: async () => {},
+    exposeFunction: async (_name: string, fn: typeof send) => void (send = fn),
+    evaluateOnNewDocument: async () => {},
+    setRequestInterception: async () => {},
+    on: () => {},
+    goto: async () => send({ type: "ready", duration: null }),
+    evaluate: async (source: string) => {
+      if (!source.includes("postMessage")) return;
+      send({ type: "drawn", t: 0 });
+      flood(send);
+    },
+    screenshot: async () => "png",
+    close: async () => {},
+  };
+  const context = { newPage: async () => page, close: async () => {} };
+  return (async () => ({ connected: true, createBrowserContext: async () => context, disconnect: async () => {} })) as any;
+}
+
+describe("messages a scene controls", () => {
+  it("queues a bounded number, keeping only known fields at a bounded size", () => {
+    const inbox = createInbox();
+    inbox.push({ type: "junk" });
+    inbox.push(null);
+    inbox.push({ type: "error", message: "x".repeat(1_000_000), t: "soon", extra: "y".repeat(1_000_000) });
+    expect(inbox.queued).toEqual([{ type: "error", message: "x".repeat(2000) }]);
+    for (let i = 0; i < 100_000; i++) inbox.push({ type: "error", message: `e${i}` });
+    expect(inbox.queued).toHaveLength(100);
+  });
+
+  it("copes with fields of the wrong kind", () => {
+    const inbox = createInbox();
+    inbox.push({ type: "error", message: { toString: "not a function" }, t: NaN });
+    inbox.push({ type: "ready", duration: Infinity });
+    expect(inbox.queued).toEqual([{ type: "error", message: "Unknown error" }, { type: "ready" }]);
+  });
+
+  it("reports at most 20 distinct errors", async () => {
+    const connect = floodingBrowser((send) => {
+      for (let i = 0; i < 50_000; i++) send({ type: "error", t: 0, message: `e${Math.floor(i / 2)}` });
+    });
+    const result = await createSceneRenderer("http://x:1", { connect })("x", SIZE);
+    expect(result.status).toBe("error");
+    expect(result.errors.map((e) => e.message)).toEqual(Array.from({ length: 20 }, (_, i) => `e${i}`));
   });
 });

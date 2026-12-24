@@ -15,7 +15,10 @@ import { threeLibraryFile } from "./threeLibrary";
 export const SCENE_RENDER_LIMIT_MS = 20_000;
 export const SCENE_RENDER_MAX_TIMES = 6;
 export const SCENE_RENDER_MAX_SIZE = 1280;
+// Scene code can post any number of messages of any size, so what is kept is bounded.
 const ERROR_MESSAGE_CAP = 2000;
+const QUEUE_CAP = 100;
+const REPORTED_ERRORS_CAP = 20;
 
 export interface RenderRequest {
   /** Seconds; left out, start, middle and near end, or 0 for a static scene */
@@ -115,25 +118,42 @@ async function within<T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED
   }
 }
 
-/** A message from the scene page (scenePageRuntime.js). Scene code can forge one, so fields are checked. */
+/** A message from the scene page (scenePageRuntime.js), rebuilt from its known fields. */
 interface PageMessage {
-  type?: unknown;
-  t?: unknown;
-  duration?: unknown;
-  message?: unknown;
+  type: "ready" | "drawn" | "error" | "unsupported";
+  t?: number;
+  duration?: number;
+  message?: string;
+}
+
+const MESSAGE_TYPES = new Set(["ready", "drawn", "error", "unsupported"]);
+
+function pageMessage(raw: unknown): PageMessage | null {
+  const { type, t, duration, message } = (raw ?? {}) as Record<string, unknown>;
+  if (typeof type !== "string" || !MESSAGE_TYPES.has(type)) return null;
+  return {
+    type: type as PageMessage["type"],
+    ...(Number.isFinite(t) ? { t: t as number } : {}),
+    ...(Number.isFinite(duration) && (duration as number) > 0 ? { duration: duration as number } : {}),
+    ...(type === "error"
+      ? { message: typeof message === "string" ? message.slice(0, ERROR_MESSAGE_CAP) : "Unknown error" }
+      : {}),
+  };
 }
 
 function renderError(message: PageMessage, t?: number): RenderError {
-  const at = typeof message.t === "number" ? message.t : t;
-  return { message: String(message.message).slice(0, ERROR_MESSAGE_CAP), ...(at === undefined ? {} : { t: at }) };
+  const at = message.t ?? t;
+  return { message: message.message!, ...(at === undefined ? {} : { t: at }) };
 }
 
-function inbox() {
+export function createInbox() {
   const queued: PageMessage[] = [];
   let wake = () => {};
   return {
     queued,
-    push(message: PageMessage) {
+    push(raw: unknown) {
+      const message = queued.length < QUEUE_CAP ? pageMessage(raw) : null;
+      if (!message) return;
       queued.push(message);
       wake();
     },
@@ -151,9 +171,9 @@ const FORWARD_MESSAGES = `window.addEventListener("message", (event) => {
 /** A fresh scene page, loaded as far as its first `ready` or `error`. */
 async function openScene(context: BrowserContext, code: string, { width, height }: RenderRequest) {
   const page = await context.newPage();
-  const messages = inbox();
+  const messages = createInbox();
   await page.setViewport({ width, height, deviceScaleFactor: 1 });
-  await page.exposeFunction("auroraSceneMessage", (message: PageMessage) => messages.push(message));
+  await page.exposeFunction("auroraSceneMessage", (message: unknown) => messages.push(message));
   await page.evaluateOnNewDocument(FORWARD_MESSAGES);
   page.on("error", () => messages.push({ type: "error", message: "The scene crashed the browser tab." }));
   await page.setRequestInterception(true);
@@ -177,8 +197,7 @@ async function openScene(context: BrowserContext, code: string, { width, height 
     }
     if (message.type === "error") return { page, messages, error: renderError(message) };
     if (message.type === "ready") {
-      const duration = typeof message.duration === "number" ? message.duration : null;
-      return { page, messages, duration };
+      return { page, messages, duration: message.duration ?? null };
     }
   }
 }
@@ -190,8 +209,12 @@ interface Progress extends Omit<RenderResult, "status"> {
 
 /** Draws each time into `progress`, on a fresh page after an error because a failed page stops drawing. */
 async function drawStills(context: BrowserContext, code: string, request: RenderRequest, progress: Progress) {
+  const reported = new Set<string>();
   const report = (error: RenderError) => {
-    if (!progress.errors.some((e) => e.t === error.t && e.message === error.message)) progress.errors.push(error);
+    const key = `${error.t}\n${error.message}`;
+    if (reported.has(key) || reported.size >= REPORTED_ERRORS_CAP) return;
+    reported.add(key);
+    progress.errors.push(error);
   };
   let scene: Awaited<ReturnType<typeof openScene>> | undefined = await openScene(context, code, request);
   if (scene.error) return report(scene.error);
@@ -221,7 +244,7 @@ async function drawStills(context: BrowserContext, code: string, request: Render
 }
 
 /** Null once the canvas shows `t`, or the error that stopped it. */
-async function draw(page: Page, messages: ReturnType<typeof inbox>, t: number): Promise<RenderError | undefined> {
+async function draw(page: Page, messages: ReturnType<typeof createInbox>, t: number): Promise<RenderError | undefined> {
   await page.evaluate(`window.postMessage(${JSON.stringify({ aurora: "scene", type: "time", t })}, "*")`);
   for (;;) {
     const message = await messages.next();
