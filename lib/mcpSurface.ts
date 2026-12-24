@@ -38,6 +38,7 @@ import { OpenRouterClient } from "./openrouter";
 import type { JobRegistry } from "./jobRegistry";
 import { resolveReference, type ReferenceInput, type ReferenceModality } from "./referenceResolver";
 import { sniffAudioMime } from "./audioMime";
+import { checkScene, SCENE_SOURCE_CAP_BYTES, type SceneError } from "./sceneCheck";
 import type { VideoJobService } from "./videoGeneration";
 import { SEARCH_TYPES, MAX_SEARCH_LIMIT, DEFAULT_SEARCH_LIMIT, type ArtifactSearch, type SearchResponse } from "./artifactSearch";
 
@@ -706,7 +707,7 @@ function registerReadTools(server: McpServer, store: ArtifactStore, baseUrl: str
       description:
         "Read one artifact's content, mapped by artifact type so you only ever receive content you can consume.\n" +
         READ_ARTIFACT_TYPE_TABLE +
-        "\nWhen a mermaid/chart/ui read is truncated, call again with the offset stated in the marker.",
+        "\nWhen a mermaid/chart/ui/scene read is truncated, call again with the offset stated in the marker.",
       inputSchema: {
         session_id: ID_SCHEMA.describe("Session id that owns the artifact"),
         artifact_id: ID_SCHEMA.describe("Artifact id from list_artifacts"),
@@ -716,7 +717,7 @@ function registerReadTools(server: McpServer, store: ArtifactStore, baseUrl: str
           .min(0)
           .optional()
           .describe(
-            "Byte offset to continue a truncated mermaid/chart/ui read from; use the offset stated in the truncation marker"
+            "Byte offset to continue a truncated mermaid/chart/ui/scene read from; use the offset stated in the truncation marker"
           ),
       },
     },
@@ -1147,6 +1148,75 @@ function registerMediaTool(
   );
 }
 
+const PUSH_SCENE_DESCRIPTION = `Push a Three.js scene to an aurora preview session, shown live to the human. Returns a deep link and the artifact_id. Only syntax, the default export and imports are checked: the scene is NOT run or rendered by this call.
+
+The code is a JavaScript module (no TypeScript, no JSX), at most ${SCENE_SOURCE_CAP_BYTES / 1024} KiB:
+
+import * as THREE from 'three';
+export const duration = 10; // seconds, loops; omit for a static scene
+export default function ({ renderer, width, height }) { // may be async
+  // build with ordinary Three.js
+  return {
+    scene, // THREE.Scene
+    camera, // THREE.Camera
+    update(t) {}, // optional: pose everything from t alone
+    render() {}, // optional: replaces renderer.render(scene, camera), e.g. for bloom
+  };
+}
+
+Rules:
+- aurora owns the renderer, canvas, clock and resizing: do not create a renderer, add elements or start an animation loop.
+- Every loop must end: an endless loop freezes the human's whole aurora tab.
+- update(t) must compute the whole scene from t alone; never accumulate state between frames, or moments cannot be shown out of order.
+- Import only 'three' and 'three/addons/*'. The scene has no network: no remote textures, fonts or models (data: and blob: images work; await them in the default export).
+- Push the same artifact_id to fix or update a scene. It replaces title, description and code.`;
+
+function sceneErrorText(errors: SceneError[]): string {
+  const lines = errors.map((e) => `- ${e.line === undefined ? "" : `line ${e.line}, column ${e.column}: `}${e.message}`);
+  return `Scene rejected, nothing was stored:\n${lines.join("\n")}`;
+}
+
+function registerPushSceneTool(server: McpServer, store: ArtifactStore, baseUrl: string, liveBus?: LiveBus) {
+  server.registerTool(
+    "push_scene",
+    {
+      title: "Push Three.js scene",
+      description: PUSH_SCENE_DESCRIPTION,
+      inputSchema: {
+        session_id: ID_SCHEMA.describe("Session id; agent-minted, unique per agent run"),
+        title: z.string().min(1).describe("Human-visible artifact title"),
+        code: z.string().min(1).describe("The scene's JavaScript module source"),
+        description: z
+          .string()
+          .optional()
+          .describe("What the scene shows; search finds a scene by its title and this, never by its code"),
+        artifact_id: OPTIONAL_ID_SCHEMA,
+        session_title: SESSION_TITLE_SCHEMA,
+      },
+    },
+    async ({ session_id, title, code, description, artifact_id, session_title }) => {
+      try {
+        const check = checkScene(code);
+        if (!check.ok) return toolError(sceneErrorText(check.errors));
+        const result = await store.pushScene({ session_id, title, code, description, artifact_id, session_title });
+        liveBus?.broadcast(artifactEvent(result));
+        const { artifact, created } = result;
+        const deep_link = `${baseUrl}${sessionPath(session_id)}`;
+        const text =
+          `${created ? "Pushed" : "Replaced"} scene artifact ${artifact.artifact_id} in session ${session_id}. ` +
+          "It has not been rendered: only syntax and imports were checked, and no visual check is available, " +
+          `so ask the human to look. Deep link: ${deep_link}`;
+        return {
+          content: [{ type: "text" as const, text }],
+          structuredContent: { session_id, artifact_id: artifact.artifact_id, created, rendered: false, deep_link },
+        };
+      } catch (err) {
+        return toolError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+}
+
 /**
  * Handle one request to the MCP endpoint. Stateless mode: a fresh transport
  * (and server instance) per request, no session id issued, per the official
@@ -1355,6 +1425,7 @@ export async function handleMcpRequest(
   );
 
   registerPushUiTool(server, store, baseUrl, liveBus);
+  registerPushSceneTool(server, store, baseUrl, liveBus);
 
   registerReadTools(server, store, baseUrl);
   if (search) registerSearchTool(server, store, baseUrl, search);

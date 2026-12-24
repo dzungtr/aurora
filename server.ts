@@ -6,7 +6,15 @@ import { LiveBus } from "./lib/liveBus";
 import { handleMcpRequest, type GenerationOptions } from "./lib/mcpSurface";
 import { loadPublicUrl } from "./lib/whitelist";
 import { OpenRouterClient, priceHintForEntry, videoPriceHintForEntry } from "./lib/openrouter";
-import { SESSION_ROUTE_PREFIX, FEED_ROUTE_PREFIX } from "./lib/routePaths";
+import {
+  SESSION_ROUTE_PREFIX,
+  FEED_ROUTE_PREFIX,
+  SCENE_PAGE_PATH,
+  SCENE_LIB_PREFIX,
+  SCENE_MODULE_PREFIX,
+} from "./lib/routePaths";
+import { SCENE_PAGE_CSP, SCENE_PAGE_HTML } from "./lib/scenePage";
+import { threeLibraryFile } from "./lib/threeLibrary";
 import { JobRegistry } from "./lib/jobRegistry";
 import { VideoJobService } from "./lib/videoGeneration";
 import { SearchIndex, searchIndexPath } from "./lib/searchIndex";
@@ -24,6 +32,17 @@ function handleError(err: unknown) {
   if ((err as any)?.code === "ENOENT") return errorResponse(404, "Not found");
   console.error(err);
   return errorResponse(500, "Internal server error");
+}
+
+/** The sandboxed scene page has no origin, so the scripts it loads need CORS. */
+function sceneScript(source: string, cacheControl: string) {
+  return new Response(source, {
+    headers: {
+      "content-type": "text/javascript; charset=utf-8",
+      "access-control-allow-origin": "*",
+      "cache-control": cacheControl,
+    },
+  });
 }
 
 export interface ServerOptions {
@@ -174,6 +193,36 @@ export function createServer(port: number, options: ServerOptions = {}) {
       [FEED_ROUTE_PREFIX]: indexHtml,
       [`${FEED_ROUTE_PREFIX}/:sid`]: indexHtml,
       [`${FEED_ROUTE_PREFIX}/:sid/:aid`]: indexHtml,
+      [SCENE_PAGE_PATH]: {
+        GET() {
+          return new Response(SCENE_PAGE_HTML, {
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "content-security-policy": SCENE_PAGE_CSP,
+              "cache-control": "no-store",
+            },
+          });
+        },
+      },
+      [`${SCENE_LIB_PREFIX}*`]: {
+        GET(req) {
+          const source = threeLibraryFile(new URL(req.url).pathname.slice(SCENE_LIB_PREFIX.length));
+          // Revalidated every time, so a Three.js upgrade never mixes versions.
+          return source === null ? errorResponse(404, "Not found") : sceneScript(source, "no-cache");
+        },
+      },
+      [`${SCENE_MODULE_PREFIX}/:sid/:aid`]: {
+        async GET(req) {
+          const { sid, aid } = (req as any).params ?? {};
+          try {
+            const artifact = await artifactStore.getArtifact(sid, aid);
+            if (artifact?.meta.type !== "scene") return errorResponse(404, "Not found");
+            return sceneScript(artifact.content, "no-store");
+          } catch (err) {
+            return handleError(err);
+          }
+        },
+      },
       "/mcp": {
         async POST(req) {
           try {

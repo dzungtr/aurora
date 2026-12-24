@@ -25,3 +25,18 @@ export function feedPath(sessionId?: string, artifactId?: string): string {
   const base = `${FEED_ROUTE_PREFIX}/${encodeURIComponent(sessionId)}`;
   return artifactId === undefined ? base : `${base}/${encodeURIComponent(artifactId)}`;
 }
+
+/** Scene files (ADR-0014): the sandboxed page, the Three.js library and each scene's source. */
+export const SCENE_PAGE_PATH = "/scene/page";
+export const SCENE_LIB_PREFIX = "/scene/lib/";
+export const SCENE_MODULE_PREFIX = "/scene/modules";
+
+/** A scene's source as a module; `version` changes the URL when the scene is replaced. */
+export function sceneModulePath(sessionId: string, artifactId: string, version: string): string {
+  return `${SCENE_MODULE_PREFIX}/${encodeURIComponent(sessionId)}/${encodeURIComponent(artifactId)}?v=${encodeURIComponent(version)}`;
+}
+
+/** The scene page loading one module. */
+export function scenePagePath(modulePath: string): string {
+  return `${SCENE_PAGE_PATH}?module=${encodeURIComponent(modulePath)}`;
+}

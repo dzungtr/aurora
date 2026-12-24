@@ -128,3 +128,14 @@ describe("embedInput", () => {
     expect(embedInput("Session A", "Report", "body text")).toBe("Session A › Report\n\nbody text");
   });
 });
+
+describe("scene artifacts", () => {
+  const code = "const secretVariable = 1; export default function () {}";
+
+  it("indexes the title and description, never the code", () => {
+    expect(searchableText({ type: "scene", title: "Orbit", description: "two spheres" }, code)).toBe(
+      "Orbit\n\ntwo spheres"
+    );
+    expect(searchableText({ type: "scene", title: "Orbit" }, code)).toBe("Orbit");
+  });
+});

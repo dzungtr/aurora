@@ -21,6 +21,8 @@ export const CHUNK_OVERLAP_CHARS = 150;
 /** Types that are never indexed (D13). */
 const UNINDEXED_TYPES = new Set(["audio", "video"]);
 
+type TextMeta = Pick<ArtifactMeta, "type" | "title" | "description">;
+
 const HEADING_LINE = /^#{1,6}(?=\s|$)/;
 
 /**
@@ -28,13 +30,16 @@ const HEADING_LINE = /^#{1,6}(?=\s|$)/;
  * video (never indexed). `content` is the artifact's text snapshot, "" for
  * image.
  */
-export function searchableText(meta: Pick<ArtifactMeta, "type" | "title">, content: string): string | null {
+export function searchableText(meta: TextMeta, content: string): string | null {
   switch (meta.type) {
     case "audio":
     case "video":
       return null;
     case "image":
       return meta.title;
+    case "scene":
+      // Title and description only: code is never indexed.
+      return withBody(meta.title, meta.description ? [meta.description] : []);
     case "chart":
       return withBody(meta.title, chartStringValues(content));
     case "ui":
@@ -46,7 +51,7 @@ export function searchableText(meta: Pick<ArtifactMeta, "type" | "title">, conte
 }
 
 /** The chunks of `searchableText`: [] when the artifact is not indexed, else at least one. */
-export function chunksFor(meta: Pick<ArtifactMeta, "type" | "title">, content: string): Chunk[] {
+export function chunksFor(meta: TextMeta, content: string): Chunk[] {
   const text = searchableText(meta, content);
   if (text === null) return [];
   const pieces = splitText(text, meta.type === "markdown");

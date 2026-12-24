@@ -2,6 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- Keeps sandboxed scene frames from navigating to outside hosts (ADR-0014). -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'self'" />
     <title>aurora</title>
     <link rel="stylesheet" href="./src/styles.css" />
   </head>

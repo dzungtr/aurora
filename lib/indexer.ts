@@ -262,12 +262,14 @@ function keyOf(ref: { session_id: string; artifact_id: string }): string {
   return `${ref.session_id}/${ref.artifact_id}`;
 }
 
-/** SHA-256 of `title + "\n" + content` for text types; of `title + "\n" + updated_at + "\n" + size` for images. */
+/** SHA-256 of `title + "\n" + content` for text types (plus the description when there is one); of `title + "\n" + updated_at + "\n" + size` for images. */
 export function contentHash(
-  meta: { type: string; title: string; updated_at: string; size?: number },
+  meta: { type: string; title: string; updated_at: string; size?: number; description?: string },
   content: string
 ): string {
   const input =
-    meta.type === "image" ? `${meta.title}\n${meta.updated_at}\n${meta.size}` : `${meta.title}\n${content}`;
+    meta.type === "image"
+      ? `${meta.title}\n${meta.updated_at}\n${meta.size}`
+      : [meta.title, ...(meta.description ? [meta.description] : []), content].join("\n");
   return createHash("sha256").update(input).digest("hex");
 }
