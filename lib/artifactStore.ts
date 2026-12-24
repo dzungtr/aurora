@@ -4,6 +4,7 @@ import { writeFileSync, renameSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sniffAudioMime } from "./audioMime";
+import { cleanMime } from "./mediaMime";
 
 /** Fails a push when base64/url media exceeds the shared size cap. */
 export class MediaSizeCapError extends Error {
@@ -340,7 +341,7 @@ export class ArtifactStore {
     // formats, pushed files carry agent-declared mimes); sniff-miss falls
     // back to the declared mime without error.
     if (input.type === "audio") mime = sniffAudioMime(bytes, mime);
-    checkMediaMime(input.type, mime);
+    mime = checkedMediaMime(input.type, mime);
 
     const now = new Date().toISOString();
     const session = await this.ensureSession(input.session_id, input.session_title, now, input.channel);
@@ -505,15 +506,14 @@ function contentFile(type: string): string {
 }
 
 /**
- * The stored mime becomes the blob's content-type, so it must be media of the
- * pushed kind, never a document such as text/html. WebM audio is often typed
- * video/webm.
+ * The stored mime becomes the blob's content-type, so only the checked type is
+ * kept, without parameters, and it must be media of the pushed kind, never a
+ * document such as text/html. WebM audio is often typed video/webm.
  */
-function checkMediaMime(type: PushMediaInput["type"], mime: string): void {
-  const [essence = ""] = mime.split(";");
-  const match = /^([a-z]+)\/[\w.+-]+$/i.exec(essence.trim());
-  const ok = match?.[1]?.toLowerCase() === type || (type === "audio" && essence.trim() === "video/webm");
-  if (!ok) throw new MediaSourceError(`push_${type} needs ${type === "video" ? "a" : "an"} ${type}/* mime type, got "${mime}"`);
+function checkedMediaMime(type: PushMediaInput["type"], mime: string): string {
+  const checked = cleanMime(mime.split(";")[0]!);
+  if (checked?.startsWith(`${type}/`) || (type === "audio" && checked === "video/webm")) return checked!;
+  throw new MediaSourceError(`push_${type} needs ${type === "video" ? "a" : "an"} ${type}/* mime type, got "${mime}"`);
 }
 
 /** Read source bytes per variant, enforcing the size cap on base64 and url. */

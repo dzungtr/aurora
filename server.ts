@@ -15,6 +15,7 @@ import {
 } from "./lib/routePaths";
 import { SCENE_CONNECTION_ALLOWLIST, SCENE_PAGE_CSP, scenePageHtml } from "./lib/scenePage";
 import { threeLibraryFile } from "./lib/threeLibrary";
+import { cleanMime } from "./lib/mediaMime";
 import { isAllowedOrigin, mintSceneToken, verifySceneToken } from "./lib/sceneAccess";
 import { JobRegistry } from "./lib/jobRegistry";
 import { VideoJobService } from "./lib/videoGeneration";
@@ -41,8 +42,9 @@ function handleError(err: unknown) {
  * has to fetch itself, which needs media-src and its own origin; `sandbox`
  * without allow-scripts still runs no script.
  */
-function blobCsp(mime: string): string {
-  const sandbox = /^(audio|video)\//.test(mime) ? "sandbox allow-same-origin" : "sandbox";
+function blobCsp(storedMime: string): string {
+  // The whole stored value, so anything else in it keeps the strict sandbox.
+  const sandbox = /^(audio|video)\//.test(cleanMime(storedMime) ?? "") ? "sandbox allow-same-origin" : "sandbox";
   return `default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; ${sandbox}`;
 }
 
@@ -289,12 +291,13 @@ export function createServer(port: number, options: ServerOptions = {}) {
             const file = Bun.file(p);
             const size = file.size;
             const range = req.headers.get("range");
-            const mime = meta?.mime ?? "application/octet-stream";
+            const stored = meta?.mime ?? "application/octet-stream";
             const baseHeaders: Record<string, string> = {
-              "content-type": mime,
+              // Blobs stored by older versions may carry more than one type.
+              "content-type": cleanMime(stored.split(";")[0]!) ?? "application/octet-stream",
               "accept-ranges": "bytes",
               // A scene frame may navigate here (ADR-0014).
-              "content-security-policy": blobCsp(mime),
+              "content-security-policy": blobCsp(stored),
               "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
               "x-content-type-options": "nosniff",
             };

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -263,4 +263,48 @@ describe("/ws", () => {
       expect(await upgrade(origin)).toBe(false);
     }
   });
+});
+
+describe("a media blob's content-type is one clean type", () => {
+  const AV = "sandbox allow-same-origin";
+
+  async function pushed(tool: string, mime: string) {
+    const session_id = sid("clean");
+    const { sc } = await call(tool, { session_id, title: "x", source: { base64: "AQID", mime } });
+    return { session_id, artifact_id: sc.artifact_id as string };
+  }
+
+  async function served({ session_id, artifact_id }: { session_id: string; artifact_id: string }) {
+    const res = await fetch(`${BASE}/api/preview/sessions/${session_id}/artifacts/${artifact_id}/blob`);
+    return {
+      type: res.headers.get("content-type"),
+      sandbox: res.headers.get("content-security-policy")!.split("; ").at(-1),
+    };
+  }
+
+  for (const [tool, mime, type, sandbox] of [
+    ["push_image", "image/png;,text/html", "image/png", "sandbox"],
+    ["push_video", "video/mp4;,text/html", "video/mp4", AV],
+    ["push_video", "video/mp4; x=1, text/html", "video/mp4", AV],
+    ["push_audio", "video/webm;,text/html", "video/webm", AV],
+    ["push_video", "VIDEO/mp4", "video/mp4", AV],
+  ] as const) {
+    it(`${tool} stores ${mime} as ${type}`, async () => {
+      expect(await served(await pushed(tool, mime))).toEqual({ type, sandbox });
+    });
+  }
+
+  for (const [stored, type, sandbox] of [
+    ["video/mp4;,text/html", "video/mp4", "sandbox"],
+    ["video/mp4; x=1, text/html", "video/mp4", "sandbox"],
+    ["video/mp4, text/html", "application/octet-stream", "sandbox"],
+    ["VIDEO/mp4", "video/mp4", AV],
+  ] as const) {
+    it(`serves an older blob stored as ${stored} as ${type}`, async () => {
+      const ref = await pushed("push_video", "video/mp4");
+      const meta = join(artifactsDir, "sessions", ref.session_id, "artifacts", ref.artifact_id, "meta.json");
+      writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), mime: stored }));
+      expect(await served(ref)).toEqual({ type, sandbox });
+    });
+  }
 });
