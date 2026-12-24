@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { sceneModulePath, scenePagePath } from "../../lib/routePaths";
 import { SCENE_UNSUPPORTED_MESSAGE } from "../../lib/sceneBrowser";
 import type { Artifact } from "./previewApi";
-import { orbit, zoom, type SceneView } from "./sceneOrbit";
+import { orbit, readSceneView, zoom, type SceneView } from "./sceneOrbit";
 
 interface SceneError {
   message: string;
@@ -62,13 +62,16 @@ function SceneFrame({ src, title }: { src: string; title: string }) {
       if (event.source !== frameRef.current?.contentWindow || message?.aurora !== "scene") return;
       if (message.type === "drawn") {
         waiting.current = false;
-        sceneView.current = message.view ?? null;
+        sceneView.current = readSceneView(message.view) ?? sceneView.current;
       } else if (message.type === "unsupported") setUnsupported(true);
       else if (message.type === "error") {
-        setError({ message: String(message.message), t: typeof message.t === "number" ? message.t : undefined });
+        const text = typeof message.message === "string" ? message.message : "Unknown error";
+        setError({ message: text, t: typeof message.t === "number" ? message.t : undefined });
       } else if (message.type === "ready") {
-        setDuration(message.duration);
-        if (message.duration === null) show(0);
+        const seconds: unknown = message.duration;
+        if (seconds !== null && !(typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0)) return;
+        setDuration(seconds);
+        if (seconds === null) show(0);
       }
     };
     window.addEventListener("message", onMessage);
@@ -102,8 +105,8 @@ function SceneFrame({ src, title }: { src: string; title: string }) {
     const next = change(from);
     viewerView.current = next;
     setTaken(true);
-    const { position, target } = next;
-    post({ type: "camera", camera: { position, target, ...(next.orthographic ? { zoom: next.zoom } : {}) } });
+    const { position, target, screenUp: up } = next;
+    post({ type: "camera", camera: { position, target, up, ...(next.orthographic ? { zoom: next.zoom } : {}) } });
   };
 
   const reset = () => {

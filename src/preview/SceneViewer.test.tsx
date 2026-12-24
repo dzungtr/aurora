@@ -137,7 +137,7 @@ const button = (name: string) =>
 const slider = () => host.querySelector('input[type="range"]') as HTMLInputElement | null;
 const orbit = () => host.querySelector(".aur-scene__orbit") as HTMLElement;
 const sent = (type: string) => (posted as { type: string }[]).filter((m) => m.type === type) as any[];
-const view = { position: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], zoom: 1, orthographic: false };
+const view = { position: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], screenUp: [0, 1, 0], zoom: 1, orthographic: false };
 
 async function click(name: string) {
   await act(async () => button(name)!.click());
@@ -292,5 +292,42 @@ describe("SceneViewer camera", () => {
     await fromPage({ type: "drawn", t: 0, view: { ...view, orthographic: true } });
     await emit(orbit(), "keydown", { key: "+" });
     expect(sent("camera").at(-1).camera.zoom).toBeGreaterThan(1);
+  });
+});
+
+describe("SceneViewer and a scene that lies", () => {
+  test("ignores a malformed view, keeping the last good one", async () => {
+    await still();
+    for (const bad of [{}, { ...view, position: [NaN, 0, 0] }, null]) {
+      await fromPage({ type: "drawn", t: 0, view: bad });
+    }
+    await drag(50, 0);
+    const { position } = sent("camera").at(-1).camera;
+    expect(Math.hypot(...(position as [number, number, number]))).toBeCloseTo(10);
+  });
+
+  test("does not take the camera when it has no good view", async () => {
+    await mount();
+    await fromPage({ type: "ready", duration: null });
+    await fromPage({ type: "drawn", t: 0, view: {} });
+    await drag(50, 0);
+    expect(sent("camera")).toEqual([]);
+    expect(button("Reset view")).toBeUndefined();
+  });
+
+  for (const duration of [NaN, -1, 0, Infinity, "10", undefined]) {
+    test(`ignores ready with a duration of ${String(duration)}`, async () => {
+      await mount();
+      await fromPage({ type: "ready", duration });
+      expect(slider()).toBeNull();
+      expect(posted).toEqual([]);
+      expect(host.textContent).toContain("Loading scene");
+    });
+  }
+
+  test("survives an error message that is not a string", async () => {
+    await mount();
+    await fromPage({ type: "error", message: { toString: null, valueOf: null } });
+    expect(host.textContent).toContain("Unknown error");
   });
 });

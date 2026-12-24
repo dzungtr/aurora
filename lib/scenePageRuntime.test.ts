@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 // @ts-expect-error three ships no types
 import * as THREE from "three";
+import { orbit } from "../src/preview/sceneOrbit";
 
 const runtime = readFileSync(join(import.meta.dir, "scenePageRuntime.js"), "utf8").replaceAll("import(", "load_(");
 
@@ -77,13 +78,15 @@ async function run(build: () => { camera: any; update?(t: number): void }) {
   box.position.set(1, 0, 0);
   scene.add(box);
   /** The camera as each frame was drawn. */
-  const drawn: { position: number[]; zoom: number }[] = [];
+  const drawn: { position: number[]; quaternion: number[]; zoom: number }[] = [];
   class Renderer {
     debug = {};
     setPixelRatio() {}
     setSize() {}
     render(_: unknown, camera: any) {
-      drawn.push({ position: camera.getWorldPosition(new THREE.Vector3()).toArray(), zoom: camera.zoom });
+      const position = camera.getWorldPosition(new THREE.Vector3()).toArray();
+      const quaternion = camera.getWorldQuaternion(new THREE.Quaternion()).toArray();
+      drawn.push({ position, quaternion, zoom: camera.zoom });
     }
   }
   const handle = build();
@@ -157,4 +160,26 @@ describe("scene page camera", () => {
     expect(rounded(page.drawn.at(-1)!.position)).toEqual([0, 0, 20]);
     expect(rounded(camera.position.toArray())).toEqual([0, 0, 10]);
   });
+
+  // What the viewer does on the first drag: take the reported view, turn it a
+  // little, send it back. The picture must not jump.
+  for (const [name, pose] of [
+    ["looking straight down", (c: any) => (c.position.set(0, 9, 0), (c.rotation.x = -Math.PI / 2))],
+    ["looking straight up", (c: any) => (c.position.set(0, -9, 0), (c.rotation.x = Math.PI / 2))],
+    ["rolled", (c: any) => (c.position.set(0, 2, 8), (c.rotation.z = 0.5))],
+  ] as const) {
+    it(`takes over a camera ${name} without a jump`, async () => {
+      const camera = new THREE.PerspectiveCamera();
+      pose(camera);
+      const page = await run(() => ({ camera }));
+      await page.post({ type: "time", t: 0 });
+      const { position, target, screenUp } = orbit(page.views()[0], 1e-4, 1e-4);
+      await page.post({ type: "camera", camera: { position, target, up: screenUp } });
+      const [before, after] = [page.drawn[0]!, page.drawn.at(-1)!];
+      const dot = before.quaternion.reduce((sum, v, i) => sum + v * after.quaternion[i]!, 0);
+      expect(Math.abs(dot)).toBeGreaterThan(0.99999);
+      after.position.forEach((v, i) => expect(v).toBeCloseTo(before.position[i]!, 2));
+      expect(camera.up.toArray()).toEqual([0, 1, 0]);
+    });
+  }
 });

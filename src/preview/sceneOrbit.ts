@@ -7,7 +7,10 @@ type Vec3 = [number, number, number];
 export interface SceneView {
   position: Vec3;
   target: Vec3;
+  /** The axis to orbit around. */
   up: Vec3;
+  /** The top of the picture: keeps roll, and the heading when looking along `up`. */
+  screenUp: Vec3;
   zoom: number;
   orthographic: boolean;
 }
@@ -23,23 +26,44 @@ const cross = (a: Vec3, b: Vec3): Vec3 => [
 ];
 const unit = (a: Vec3): Vec3 => scale(a, 1 / (Math.hypot(...a) || 1));
 
-/** How close to straight up or down the camera may get, in radians. */
-const POLE = 1e-4;
+const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const isVec3 = (value: unknown) => Array.isArray(value) && value.length === 3 && value.every(finite);
 
-/** Turn about the target: `azimuth` around the up axis, `polar` down from it, in radians. */
+/** The scene shares its page's window, so what arrives as a view may be anything. */
+export function readSceneView(value: unknown): SceneView | null {
+  const view = value as SceneView | null | undefined;
+  const valid =
+    !!view &&
+    [view.position, view.target, view.up, view.screenUp].every(isVec3) &&
+    finite(view.zoom) &&
+    view.zoom > 0 &&
+    typeof view.orthographic === "boolean";
+  return valid ? view : null;
+}
+
+/** Rotate `v` about the unit vector `axis`. */
+function rotate(v: Vec3, axis: Vec3, angle: number): Vec3 {
+  const turned = add(scale(v, Math.cos(angle)), scale(cross(axis, v), Math.sin(angle)));
+  return add(turned, scale(axis, dot(axis, v) * (1 - Math.cos(angle))));
+}
+
+/**
+ * Turn about the target: `azimuth` around the up axis, `polar` down from it, in
+ * radians. Position and screenUp turn together, so a small turn is always a
+ * small change to the picture.
+ */
 export function orbit(view: SceneView, azimuth: number, polar: number): SceneView {
   const up = unit(view.up);
   const offset = sub(view.position, view.target);
-  const radius = Math.hypot(...offset);
-  const height = dot(offset, up);
-  const angle = Math.min(Math.PI - POLE, Math.max(POLE, Math.acos(height / (radius || 1)) + polar));
-  // The horizontal direction; any one will do when looking straight along up.
-  let level = sub(offset, scale(up, height));
-  if (Math.hypot(...level) < radius * 1e-6) level = cross(up, Math.abs(up[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]);
-  level = unit(level);
-  level = add(scale(level, Math.cos(azimuth)), scale(cross(up, level), Math.sin(azimuth)));
-  const turned = add(scale(up, Math.cos(angle)), scale(level, Math.sin(angle)));
-  return { ...view, position: add(view.target, scale(turned, radius)) };
+  const from = Math.acos(Math.max(-1, Math.min(1, dot(unit(offset), up))));
+  const tilt = Math.min(Math.PI, Math.max(0, from + polar)) - from;
+  // The axis to tilt about is level and square to the view. Looking along up,
+  // only the top of the picture says where that is.
+  let side = cross(up, unit(offset));
+  if (Math.hypot(...side) < 1e-6) side = cross(up, scale(view.screenUp, dot(offset, up) > 0 ? -1 : 1));
+  side = unit(side);
+  const turn = (v: Vec3) => rotate(rotate(v, side, tilt), up, azimuth);
+  return { ...view, position: add(view.target, turn(offset)), screenUp: turn(view.screenUp) };
 }
 
 /** `factor` below 1 moves closer. */
