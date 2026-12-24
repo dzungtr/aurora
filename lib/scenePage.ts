@@ -1,7 +1,8 @@
 /**
  * The Scene page (spec #132): the one place a scene runs, for viewers and for
- * renderers. It is served with SCENE_PAGE_CSP, which gives it no origin and no
- * network beyond loading scripts from aurora (ADR-0014). The messages it
+ * renderers. It is served with SCENE_PAGE_CSP, which gives it no origin, and
+ * SCENE_CONNECTION_ALLOWLIST. In browsers without Connection-Allowlist, CSP
+ * alone still lets a scene reach outside hosts (ADR-0014). The messages it
  * speaks are documented in scenePageRuntime.js.
  */
 import runtime from "./scenePageRuntime.js" with { type: "text" };
@@ -10,6 +11,13 @@ import { SCENE_LIB_PREFIX } from "./routePaths";
 /** Never add `allow-same-origin`: it would give scene code aurora's API. */
 export const SCENE_PAGE_CSP =
   "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; img-src data: blob:; style-src 'unsafe-inline'";
+
+/**
+ * CSP does not govern WebRTC or resource hints; this does, in Chromium 152 and
+ * later only. It applies per response, so every document a scene frame can
+ * reach that might hold a scene's markup or script needs it.
+ */
+export const SCENE_CONNECTION_ALLOWLIST = "(response-origin);webrtc=block";
 
 export const SCENE_PAGE_HTML = `<!doctype html>
 <html lang="en">

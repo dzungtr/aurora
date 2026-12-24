@@ -13,7 +13,7 @@ import {
   SCENE_LIB_PREFIX,
   SCENE_MODULE_PREFIX,
 } from "./lib/routePaths";
-import { SCENE_PAGE_CSP, SCENE_PAGE_HTML } from "./lib/scenePage";
+import { SCENE_CONNECTION_ALLOWLIST, SCENE_PAGE_CSP, SCENE_PAGE_HTML } from "./lib/scenePage";
 import { threeLibraryFile } from "./lib/threeLibrary";
 import { JobRegistry } from "./lib/jobRegistry";
 import { VideoJobService } from "./lib/videoGeneration";
@@ -33,6 +33,9 @@ function handleError(err: unknown) {
   console.error(err);
   return errorResponse(500, "Internal server error");
 }
+
+// media-src lets a video or audio blob opened directly play itself.
+const BLOB_CSP = "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'";
 
 /** The sandboxed scene page has no origin, so the scripts it loads need CORS. */
 function sceneScript(source: string, cacheControl: string) {
@@ -199,6 +202,7 @@ export function createServer(port: number, options: ServerOptions = {}) {
             headers: {
               "content-type": "text/html; charset=utf-8",
               "content-security-policy": SCENE_PAGE_CSP,
+              "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
               "cache-control": "no-store",
             },
           });
@@ -272,6 +276,11 @@ export function createServer(port: number, options: ServerOptions = {}) {
             const baseHeaders: Record<string, string> = {
               "content-type": meta?.mime ?? "application/octet-stream",
               "accept-ranges": "bytes",
+              // Pushed bytes can be a document (SVG, HTML). A scene frame may
+              // navigate here, so nothing in it may run or reach out (ADR-0014).
+              "content-security-policy": BLOB_CSP,
+              "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
+              "x-content-type-options": "nosniff",
             };
             const m = range?.match(/^bytes=(\d*)-(\d*)$/);
             if (m && (m[1] !== "" || m[2] !== "")) {
@@ -287,7 +296,7 @@ export function createServer(port: number, options: ServerOptions = {}) {
               if (start >= size || start > end) {
                 return new Response(null, {
                   status: 416,
-                  headers: { "content-range": `bytes */${size}` },
+                  headers: { ...baseHeaders, "content-range": `bytes */${size}` },
                 });
               }
               return new Response(file.slice(start, end + 1), {

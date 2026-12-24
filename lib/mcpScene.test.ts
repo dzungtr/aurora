@@ -49,6 +49,7 @@ async function call(name: string, args: Record<string, unknown>) {
   return { res, sc: res.structuredContent as any, text: (res.content as any[])[0]?.text as string };
 }
 
+const ALLOWLIST = "(response-origin);webrtc=block";
 const sid = (label: string) => `${label}-${crypto.randomUUID().slice(0, 8)}`;
 const listed = async (session_id: string) => (await call("list_artifacts", { session_id })).sc?.artifacts ?? [];
 
@@ -125,6 +126,7 @@ describe("scene files over HTTP", () => {
   it("serves the scene page under the sandbox policy, with an import map for three", async () => {
     const res = await fetch(`${BASE}/scene/page?module=x`);
     expect(res.headers.get("content-security-policy")).toBe(POLICY);
+    expect(res.headers.get("connection-allowlist")).toBe(ALLOWLIST);
     expect(res.headers.get("content-type")).toContain("text/html");
     const html = await res.text();
     expect(html).toContain('"three": "/scene/lib/three.module.js"');
@@ -164,5 +166,26 @@ describe("scene files over HTTP", () => {
   it("pins three to one exact version", () => {
     const pkg = JSON.parse(readFileSync(join(import.meta.dir, "../package.json"), "utf8"));
     expect(pkg.dependencies.three).toBe("0.188.0");
+  });
+});
+
+describe("artifact blobs a scene frame could navigate to", () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>fetch("http://outside.test")</script></svg>';
+
+  it("are served so that nothing in them runs or reaches out, whole, partial or unsatisfiable", async () => {
+    const session_id = sid("blob");
+    const { sc } = await call("push_image", {
+      session_id,
+      title: "s",
+      source: { base64: Buffer.from(svg).toString("base64"), mime: "image/svg+xml" },
+    });
+    const url = `${BASE}/api/preview/sessions/${session_id}/artifacts/${sc.artifact_id}/blob`;
+    for (const [range, status] of [[undefined, 200], ["bytes=0-3", 206], ["bytes=9999-", 416]] as const) {
+      const res = await fetch(url, range ? { headers: { range } } : undefined);
+      expect(res.status).toBe(status);
+      expect(res.headers.get("content-security-policy")).toBe("default-src 'none'; media-src 'self'; style-src 'unsafe-inline'");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("connection-allowlist")).toBe(ALLOWLIST);
+    }
   });
 });
