@@ -12,6 +12,31 @@ services:
     volumes:
       # Persistent artifact store — aurora's only state (no workspace mount).
       - aurora-artifacts:/root/.local/share/aurora/artifacts
+    environment:
+      # Empty unless you set it, which leaves render_scene off.
+      AURORA_BROWSER_URL: ${AURORA_BROWSER_URL:-}
+    networks:
+      - default
+      - render
+
+  # Optional: the headless browser behind render_scene (see README):
+  #   AURORA_BROWSER_URL=http://browser:9222 docker compose --profile render up -d
+  browser:
+    # Must be Chromium 152 or later.
+    image: chromedp/headless-shell:160.0.8195.45
+    profiles: [render]
+    command: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+    init: true
+    restart: unless-stopped
+    # It runs agent-written code and its debugging port has no authentication:
+    # no published port, no secrets, no volume, and a network with no way out.
+    networks:
+      - render
+
+networks:
+  default:
+  render:
+    internal: true
 
 volumes:
   aurora-artifacts:

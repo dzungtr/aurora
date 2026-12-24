@@ -1,0 +1,146 @@
+/**
+ * Opt-in: needs a running Chromium 152+ with its debugging port.
+ *
+ *   docker run -d --rm --name aurora-test-browser -p 127.0.0.1:9333:9222 \
+ *     chromedp/headless-shell:160.0.8195.45 --enable-unsafe-swiftshader
+ *   AURORA_TEST_BROWSER_URL=http://127.0.0.1:9333 bun test sceneRenderer.real
+ */
+import { describe, it, expect } from "bun:test";
+import { createSceneRenderer, InvalidTimesError } from "./sceneRenderer";
+
+const url = process.env.AURORA_TEST_BROWSER_URL;
+const SIZE = { width: 768, height: 432 };
+
+const SPHERES = `import * as THREE from 'three';
+export const duration = 10;
+export default function ({ width, height }) {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.set(0, 2, 8);
+  camera.lookAt(0, 0, 0);
+  const ball = (radius, color) => {
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 32, 16), new THREE.MeshBasicMaterial({ color }));
+    scene.add(mesh);
+    return mesh;
+  };
+  ball(1, 0xffaa00);
+  const moon = ball(0.4, 0x3388ff);
+  return { scene, camera, update(t) { moon.position.set(3 * Math.cos(t / 2), 0, 3 * Math.sin(t / 2)); } };
+}`;
+
+const BLOOM = `import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+export default function ({ renderer, width, height }) {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.z = 6;
+  scene.add(new THREE.Mesh(new THREE.TorusKnotGeometry(1.2, 0.3, 128, 32), new THREE.MeshBasicMaterial({ color: 0x00ffcc })));
+  const composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(width, height), 1.5, 0.6, 0.1));
+  return { scene, camera, render() { composer.render(); } };
+}`;
+
+/** A blank scene running `body` in update(t). */
+const updating = (body: string) => `import * as THREE from 'three';
+export const duration = 10;
+export default function () {
+  return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), update(t) { ${body} } };
+}`;
+
+const dimensions = (png: string) => {
+  const bytes = Buffer.from(png, "base64");
+  expect(bytes.subarray(1, 4).toString()).toBe("PNG");
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+};
+
+describe.skipIf(!url)("createSceneRenderer with a real browser", () => {
+  const render = createSceneRenderer(url!);
+  const timed = async (code: string, times?: number[], size = SIZE) => {
+    const started = Date.now();
+    const result = await render(code, { times, ...size });
+    const ms = Date.now() - started;
+    console.log(`render_scene: ${result.status}, ${result.stills.length} still(s), ${ms} ms`);
+    expect(ms).toBeLessThan(20_000);
+    return result;
+  };
+
+  it("gives three different stills of an orbit, at the size asked for", async () => {
+    const result = await timed(SPHERES);
+    expect(result.status).toBe("ok");
+    expect(result.stills.map((s) => s.t)).toEqual([0, 5, 9.5]);
+    expect(new Set(result.stills.map((s) => s.png)).size).toBe(3);
+    expect(dimensions(result.stills[0]!.png)).toEqual(SIZE);
+    const large = await timed(SPHERES, [1], { width: 1280, height: 1280 });
+    expect(dimensions(large.stills[0]!.png)).toEqual({ width: 1280, height: 1280 });
+  }, 60_000);
+
+  it("draws a static bloom scene, with something in the still", async () => {
+    const result = await timed(BLOOM);
+    expect(result.status).toBe("ok");
+    expect(result.stills.map((s) => s.t)).toEqual([0]);
+    const blank = await timed(updating(""), [0]);
+    expect(result.stills[0]!.png.length).toBeGreaterThan(blank.stills[0]!.png.length * 4);
+    if (process.env.AURORA_TEST_STILLS_DIR) {
+      await Bun.write(`${process.env.AURORA_TEST_STILLS_DIR}/bloom.png`, Buffer.from(result.stills[0]!.png, "base64"));
+      const orbit = await timed(SPHERES);
+      for (const { t, png } of orbit.stills) {
+        await Bun.write(`${process.env.AURORA_TEST_STILLS_DIR}/orbit-${t}.png`, Buffer.from(png, "base64"));
+      }
+    }
+  }, 60_000);
+
+  it("keeps the stills that worked and gives each error its time", async () => {
+    const result = await timed(updating("if (t > 4) throw new Error('boom');"), [0, 5, 2, 9]);
+    expect(result.status).toBe("error");
+    expect(result.stills.map((s) => s.t)).toEqual([0, 2]);
+    expect(result.errors).toEqual([{ t: 5, message: "boom" }, { t: 9, message: "boom" }]);
+  }, 60_000);
+
+  it("reports a load error without a time", async () => {
+    const result = await timed("import { Nope } from 'three';\nexport default Nope;");
+    expect(result.status).toBe("error");
+    expect(result.stills).toEqual([]);
+    expect(result.errors[0]!.message).toContain("Nope");
+    expect(result.errors[0]!.t).toBeUndefined();
+  }, 60_000);
+
+  it("rejects a time past the scene's duration", async () => {
+    await expect(render(SPHERES, { times: [11], ...SIZE })).rejects.toBeInstanceOf(InvalidTimesError);
+  }, 60_000);
+
+  for (const [label, code, at] of [
+    ["at load", "export default function () { while (true) {} }", undefined],
+    ["in update(t)", updating("if (t > 4) while (true) {}"), 5],
+  ] as const) {
+    it(`stops an endless loop ${label}, and the next render works`, async () => {
+      const result = await timed(code, [0, 5]);
+      expect(result.status).toBe("timeout");
+      expect(result.stills).toHaveLength(at === undefined ? 0 : 1);
+      expect(result.errors.at(-1)!.t).toBe(at);
+      expect((await timed(SPHERES, [0])).status).toBe("ok");
+    }, 60_000);
+  }
+
+  it("gives a scene no network beyond its own files", async () => {
+    let hits = 0;
+    const outside = Bun.serve({ port: 0, hostname: "0.0.0.0", fetch: () => (hits++, new Response("")) });
+    try {
+      const target = `http://host.docker.internal:${outside.port}/x`;
+      const result = await timed(`import * as THREE from 'three';
+export default async function () {
+  let reached = false;
+  await fetch(${JSON.stringify(target)}, { mode: 'no-cors' }).then(() => (reached = true), () => {});
+  await new Promise((done) => { const i = new Image(); i.onload = i.onerror = done; i.src = ${JSON.stringify(target)}; });
+  if (reached) throw new Error('reached');
+  return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera() };
+}`);
+      expect(result.status).toBe("ok");
+      expect(hits).toBe(0);
+    } finally {
+      outside.stop(true);
+    }
+  }, 60_000);
+});

@@ -40,6 +40,8 @@ import { resolveReference, type ReferenceInput, type ReferenceModality } from ".
 import { sniffAudioMime } from "./audioMime";
 import { checkScene, SCENE_SOURCE_CAP_BYTES, type SceneError } from "./sceneCheck";
 import type { VideoJobService } from "./videoGeneration";
+import { registerRenderSceneTool } from "./mcpRenderScene";
+import type { SceneRenderer } from "./sceneRenderer";
 import { SEARCH_TYPES, MAX_SEARCH_LIMIT, DEFAULT_SEARCH_LIMIT, type ArtifactSearch, type SearchResponse } from "./artifactSearch";
 
 /**
@@ -1171,17 +1173,26 @@ Rules:
 - Import only 'three' and 'three/addons/*'. The scene has no network: no remote textures, fonts or models (data: and blob: images work; await them in the default export).
 - Push the same artifact_id to fix or update a scene. It replaces title, description and code.`;
 
+const RENDER_NEXT_STEP =
+  "Call render_scene with this session_id and artifact_id to see stills and runtime errors before saying it works.";
+
 function sceneErrorText(errors: SceneError[]): string {
   const lines = errors.map((e) => `- ${e.line === undefined ? "" : `line ${e.line}, column ${e.column}: `}${e.message}`);
   return `Scene rejected, nothing was stored:\n${lines.join("\n")}`;
 }
 
-function registerPushSceneTool(server: McpServer, store: ArtifactStore, baseUrl: string, liveBus?: LiveBus) {
+function registerPushSceneTool(
+  server: McpServer,
+  store: ArtifactStore,
+  baseUrl: string,
+  liveBus: LiveBus | undefined,
+  canRender: boolean
+) {
   server.registerTool(
     "push_scene",
     {
       title: "Push Three.js scene",
-      description: PUSH_SCENE_DESCRIPTION,
+      description: canRender ? `${PUSH_SCENE_DESCRIPTION}\n\nNext step: ${RENDER_NEXT_STEP}` : PUSH_SCENE_DESCRIPTION,
       inputSchema: {
         session_id: ID_SCHEMA.describe("Session id; agent-minted, unique per agent run"),
         title: z.string().min(1).describe("Human-visible artifact title"),
@@ -1204,8 +1215,9 @@ function registerPushSceneTool(server: McpServer, store: ArtifactStore, baseUrl:
         const deep_link = `${baseUrl}${sessionPath(session_id)}`;
         const text =
           `${created ? "Pushed" : "Replaced"} scene artifact ${artifact.artifact_id} in session ${session_id}. ` +
-          "It has not been rendered: only syntax and imports were checked, and no visual check is available, " +
-          `so ask the human to look. Deep link: ${deep_link}`;
+          "It has not been rendered: only syntax and imports were checked" +
+          (canRender ? `. ${RENDER_NEXT_STEP}` : ", and no visual check is available, so ask the human to look.") +
+          ` Deep link: ${deep_link}`;
         return {
           content: [{ type: "text" as const, text }],
           structuredContent: { session_id, artifact_id: artifact.artifact_id, created, rendered: false, deep_link },
@@ -1229,7 +1241,8 @@ export async function handleMcpRequest(
   mediaSizeCap: number = DEFAULT_MEDIA_SIZE_CAP,
   liveBus?: LiveBus,
   generation?: GenerationOptions,
-  search?: ArtifactSearch
+  search?: ArtifactSearch,
+  renderScene?: SceneRenderer
 ) {
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -1425,7 +1438,8 @@ export async function handleMcpRequest(
   );
 
   registerPushUiTool(server, store, baseUrl, liveBus);
-  registerPushSceneTool(server, store, baseUrl, liveBus);
+  registerPushSceneTool(server, store, baseUrl, liveBus, renderScene !== undefined);
+  if (renderScene) registerRenderSceneTool(server, store, renderScene);
 
   registerReadTools(server, store, baseUrl);
   if (search) registerSearchTool(server, store, baseUrl, search);

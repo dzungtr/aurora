@@ -24,6 +24,7 @@ import {
 } from "./lib/scenePage";
 import { canRunScenes } from "./lib/sceneBrowser";
 import { threeLibraryFile } from "./lib/threeLibrary";
+import { createSceneRenderer, loadBrowserUrl, type SceneRenderer } from "./lib/sceneRenderer";
 import { cleanMime } from "./lib/mediaMime";
 import { isAllowedOrigin, mintSceneToken, verifySceneToken } from "./lib/sceneAccess";
 import { JobRegistry } from "./lib/jobRegistry";
@@ -92,6 +93,12 @@ export interface ServerOptions {
    * OPENROUTER_API_KEY.
    */
   embedding?: EmbeddingConfig | null;
+  /**
+   * Scene renderer injection point (tests pass a fake). `null` turns rendering
+   * off. Left out, AURORA_BROWSER_URL is read once; without it render_scene is
+   * not registered.
+   */
+  sceneRenderer?: SceneRenderer | null;
 }
 
 /**
@@ -202,6 +209,9 @@ export function createServer(port: number, options: ServerOptions = {}) {
     startCatalogRefresh(generation);
     startVideoJobService(generation, artifactStore, liveBus);
   }
+  const browserUrl = options.sceneRenderer === undefined ? loadBrowserUrl(process.env) : undefined;
+  // One per process: it queues renders, and the MCP surface is rebuilt per request.
+  const renderScene = options.sceneRenderer ?? (browserUrl ? createSceneRenderer(browserUrl) : undefined);
   const externalPort = process.env.AURORA_PUBLIC_PORT ? Number(process.env.AURORA_PUBLIC_PORT) : port;
   const httpServer = Bun.serve({
     port,
@@ -257,7 +267,7 @@ export function createServer(port: number, options: ServerOptions = {}) {
       "/mcp": {
         async POST(req) {
           try {
-            return await handleMcpRequest(req, artifactStore, resolvePublicBaseUrl(externalPort, loadPublicUrl()), options.mediaSizeCap, liveBus, generation, searchStack?.search);
+            return await handleMcpRequest(req, artifactStore, resolvePublicBaseUrl(externalPort, loadPublicUrl()), options.mediaSizeCap, liveBus, generation, searchStack?.search, renderScene);
           } catch (err) {
             console.error(err);
             return errorResponse(500, "MCP handler error");

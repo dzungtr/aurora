@@ -27,7 +27,7 @@ let server: ReturnType<typeof createServer>;
 
 beforeAll(() => {
   artifactsDir = mkdtempSync(join(tmpdir(), "aurora-mcp-scene-"));
-  server = createServer(PORT, { artifactsDir });
+  server = createServer(PORT, { artifactsDir, sceneRenderer: null });
 });
 
 afterAll(() => {
