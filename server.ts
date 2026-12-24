@@ -13,8 +13,9 @@ import {
   SCENE_LIB_PREFIX,
   SCENE_MODULE_PREFIX,
 } from "./lib/routePaths";
-import { SCENE_CONNECTION_ALLOWLIST, SCENE_PAGE_CSP, SCENE_PAGE_HTML } from "./lib/scenePage";
+import { SCENE_CONNECTION_ALLOWLIST, SCENE_PAGE_CSP, scenePageHtml } from "./lib/scenePage";
 import { threeLibraryFile } from "./lib/threeLibrary";
+import { isAllowedOrigin, mintSceneToken, verifySceneToken } from "./lib/sceneAccess";
 import { JobRegistry } from "./lib/jobRegistry";
 import { VideoJobService } from "./lib/videoGeneration";
 import { SearchIndex, searchIndexPath } from "./lib/searchIndex";
@@ -34,15 +35,26 @@ function handleError(err: unknown) {
   return errorResponse(500, "Internal server error");
 }
 
-// media-src lets a video or audio blob opened directly play itself.
-const BLOB_CSP = "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'";
+/**
+ * Pushed bytes can be a document (SVG, or HTML stored by an older version), so
+ * nothing in a blob may run or reach out. A video or audio blob opened directly
+ * has to fetch itself, which needs media-src and its own origin; `sandbox`
+ * without allow-scripts still runs no script.
+ */
+function blobCsp(mime: string): string {
+  const sandbox = /^(audio|video)\//.test(mime) ? "sandbox allow-same-origin" : "sandbox";
+  return `default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; ${sandbox}`;
+}
+
+/** A module path the scene page may be given a token for. */
+const SCENE_MODULE_PATH = new RegExp(`^${SCENE_MODULE_PREFIX}/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`);
 
 /** The sandboxed scene page has no origin, so the scripts it loads need CORS. */
-function sceneScript(source: string, cacheControl: string) {
+function sceneScript(source: string, allowOrigin: "*" | "null", cacheControl: string) {
   return new Response(source, {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
-      "access-control-allow-origin": "*",
+      "access-control-allow-origin": allowOrigin,
       "cache-control": cacheControl,
     },
   });
@@ -197,8 +209,10 @@ export function createServer(port: number, options: ServerOptions = {}) {
       [`${FEED_ROUTE_PREFIX}/:sid`]: indexHtml,
       [`${FEED_ROUTE_PREFIX}/:sid/:aid`]: indexHtml,
       [SCENE_PAGE_PATH]: {
-        GET() {
-          return new Response(SCENE_PAGE_HTML, {
+        GET(req) {
+          const modulePath = new URL(req.url).searchParams.get("module")?.split("?")[0] ?? "";
+          const token = SCENE_MODULE_PATH.test(modulePath) ? mintSceneToken(modulePath) : undefined;
+          return new Response(scenePageHtml(token), {
             headers: {
               "content-type": "text/html; charset=utf-8",
               "content-security-policy": SCENE_PAGE_CSP,
@@ -212,16 +226,18 @@ export function createServer(port: number, options: ServerOptions = {}) {
         GET(req) {
           const source = threeLibraryFile(new URL(req.url).pathname.slice(SCENE_LIB_PREFIX.length));
           // Revalidated every time, so a Three.js upgrade never mixes versions.
-          return source === null ? errorResponse(404, "Not found") : sceneScript(source, "no-cache");
+          return source === null ? errorResponse(404, "Not found") : sceneScript(source, "*", "no-cache");
         },
       },
       [`${SCENE_MODULE_PREFIX}/:sid/:aid`]: {
         async GET(req) {
           const { sid, aid } = (req as any).params ?? {};
+          const url = new URL(req.url);
+          if (!verifySceneToken(url.pathname, url.searchParams.get("token"))) return errorResponse(403, "Forbidden");
           try {
             const artifact = await artifactStore.getArtifact(sid, aid);
             if (artifact?.meta.type !== "scene") return errorResponse(404, "Not found");
-            return sceneScript(artifact.content, "no-store");
+            return sceneScript(artifact.content, "null", "no-store");
           } catch (err) {
             return handleError(err);
           }
@@ -273,12 +289,12 @@ export function createServer(port: number, options: ServerOptions = {}) {
             const file = Bun.file(p);
             const size = file.size;
             const range = req.headers.get("range");
+            const mime = meta?.mime ?? "application/octet-stream";
             const baseHeaders: Record<string, string> = {
-              "content-type": meta?.mime ?? "application/octet-stream",
+              "content-type": mime,
               "accept-ranges": "bytes",
-              // Pushed bytes can be a document (SVG, HTML). A scene frame may
-              // navigate here, so nothing in it may run or reach out (ADR-0014).
-              "content-security-policy": BLOB_CSP,
+              // A scene frame may navigate here (ADR-0014).
+              "content-security-policy": blobCsp(mime),
               "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
               "x-content-type-options": "nosniff",
             };
@@ -427,6 +443,10 @@ export function createServer(port: number, options: ServerOptions = {}) {
     websocket: liveBus.websocket,
     fetch(req, server) {
       if (new URL(req.url).pathname === "/ws") {
+        // Events name sessions and artifacts, so no foreign page may listen.
+        if (!isAllowedOrigin(req.headers.get("origin"), req.headers.get("host"), loadPublicUrl())) {
+          return errorResponse(403, "Forbidden origin");
+        }
         // Thin live-update channel; clients refetch artifact content over HTTP.
         server.upgrade(req);
         return;

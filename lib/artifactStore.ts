@@ -340,6 +340,7 @@ export class ArtifactStore {
     // formats, pushed files carry agent-declared mimes); sniff-miss falls
     // back to the declared mime without error.
     if (input.type === "audio") mime = sniffAudioMime(bytes, mime);
+    checkMediaMime(input.type, mime);
 
     const now = new Date().toISOString();
     const session = await this.ensureSession(input.session_id, input.session_title, now, input.channel);
@@ -501,6 +502,18 @@ export class ArtifactStore {
 function contentFile(type: string): string {
   if (type === "chart") return "content.json";
   return type === "scene" ? "content.js" : "content.md";
+}
+
+/**
+ * The stored mime becomes the blob's content-type, so it must be media of the
+ * pushed kind, never a document such as text/html. WebM audio is often typed
+ * video/webm.
+ */
+function checkMediaMime(type: PushMediaInput["type"], mime: string): void {
+  const [essence = ""] = mime.split(";");
+  const match = /^([a-z]+)\/[\w.+-]+$/i.exec(essence.trim());
+  const ok = match?.[1]?.toLowerCase() === type || (type === "audio" && essence.trim() === "video/webm");
+  if (!ok) throw new MediaSourceError(`push_${type} needs ${type === "video" ? "a" : "an"} ${type}/* mime type, got "${mime}"`);
 }
 
 /** Read source bytes per variant, enforcing the size cap on base64 and url. */

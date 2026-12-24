@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createServer } from "../server";
 import { threeLibraryFile } from "./threeLibrary";
+import { scenePagePath } from "./routePaths";
 
 const PORT = 5451;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -133,21 +134,45 @@ describe("scene files over HTTP", () => {
     expect(html).toContain('"three/addons/": "/scene/lib/addons/"');
   });
 
-  it("serves a scene's source as a module the origin-less page may load", async () => {
+  const pageToken = async (modulePath: string) =>
+    (await (await fetch(`${BASE}${scenePagePath(modulePath)}`)).text()).match(/name="aurora-scene-token" content="([^"]+)"/)?.[1];
+
+  it("serves a scene's source only with the token its scene page carries", async () => {
     const session_id = sid("module");
     const { sc } = await call("push_scene", { session_id, title: "m", code: SCENE });
-    const res = await fetch(`${BASE}/scene/modules/${session_id}/${sc.artifact_id}`);
-    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    const path = `/scene/modules/${session_id}/${sc.artifact_id}`;
+    const token = (await pageToken(`${path}?v=1`))!;
+    const res = await fetch(`${BASE}${path}?v=1&token=${token}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe("null");
     expect(res.headers.get("content-type")).toContain("text/javascript");
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(await res.text()).toBe(SCENE);
+
+    const other = (await call("push_scene", { session_id, title: "other", code: SCENE })).sc;
+    const otherToken = await pageToken(`/scene/modules/${session_id}/${other.artifact_id}`);
+    for (const query of ["", "?token=", "?token=nonsense", `?token=${token}0`, `?token=${otherToken}`]) {
+      const refused = await fetch(`${BASE}${path}${query}`);
+      expect(refused.status).toBe(403);
+      expect(refused.headers.get("access-control-allow-origin")).toBeNull();
+    }
+  });
+
+  it("keeps the scene page unreadable to other origins and mints tokens only for module paths", async () => {
+    const res = await fetch(`${BASE}${scenePagePath("/scene/modules/a/b")}`, { headers: { origin: "http://evil.test" } });
+    expect(res.headers.get("access-control-allow-origin")).toBeNull();
+    for (const module of ["x", "/api/preview/sessions", "http://evil.test/scene/modules/a/b"]) {
+      expect(await pageToken(module)).toBeUndefined();
+    }
   });
 
   it("serves only scenes as modules", async () => {
     const session_id = sid("notscene");
     const { sc } = await call("push_markdown", { session_id, title: "m", content: "export default 1" });
-    expect((await fetch(`${BASE}/scene/modules/${session_id}/${sc.artifact_id}`)).status).toBe(404);
-    expect((await fetch(`${BASE}/scene/modules/${session_id}/nope`)).status).toBe(404);
+    for (const id of [sc.artifact_id, "nope"]) {
+      const path = `/scene/modules/${session_id}/${id}`;
+      expect((await fetch(`${BASE}${path}?token=${await pageToken(path)}`)).status).toBe(404);
+    }
   });
 
   it("serves the pinned Three.js files with CORS, and nothing else", async () => {
@@ -183,9 +208,59 @@ describe("artifact blobs a scene frame could navigate to", () => {
     for (const [range, status] of [[undefined, 200], ["bytes=0-3", 206], ["bytes=9999-", 416]] as const) {
       const res = await fetch(url, range ? { headers: { range } } : undefined);
       expect(res.status).toBe(status);
-      expect(res.headers.get("content-security-policy")).toBe("default-src 'none'; media-src 'self'; style-src 'unsafe-inline'");
+      expect(res.headers.get("content-security-policy")).toBe("default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; sandbox");
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
       expect(res.headers.get("connection-allowlist")).toBe(ALLOWLIST);
+    }
+  });
+
+  it("run no script for video and audio either, which keep their own origin to play", async () => {
+    for (const [tool, mime] of [["push_video", "video/mp4"], ["push_audio", "audio/x-custom"]] as const) {
+      const session_id = sid("av");
+      const { sc } = await call(tool, { session_id, title: "s", source: { base64: "AQID", mime } });
+      const res = await fetch(`${BASE}/api/preview/sessions/${session_id}/artifacts/${sc.artifact_id}/blob`);
+      expect(res.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; sandbox allow-same-origin"
+      );
+    }
+  });
+});
+
+describe("media pushes must match their tool", () => {
+  for (const [tool, mime] of [
+    ["push_image", "text/html"],
+    ["push_image", "video/mp4"],
+    ["push_video", "text/html"],
+    ["push_audio", "text/html"],
+    ["push_image", "image/png, text/html"],
+  ] as const) {
+    it(`${tool} rejects ${mime} and stores nothing`, async () => {
+      const session_id = sid("mime");
+      const source = { base64: Buffer.from("<script></script>").toString("base64"), mime };
+      const { res, text } = await call(tool, { session_id, title: "x", source });
+      expect(res.isError).toBe(true);
+      expect(text).toContain(mime);
+      expect((await fetch(`${BASE}/api/preview/sessions/${session_id}/artifacts`)).status).toBe(404);
+    });
+  }
+});
+
+describe("/ws", () => {
+  const upgrade = (origin?: string) =>
+    new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, origin ? ({ headers: { origin } } as any) : undefined);
+      ws.onopen = () => {
+        ws.close();
+        resolve(true);
+      };
+      ws.onerror = () => resolve(false);
+    });
+
+  it("accepts aurora's own page and non-browser clients, and refuses other origins", async () => {
+    expect(await upgrade()).toBe(true);
+    expect(await upgrade(BASE)).toBe(true);
+    for (const origin of ["http://localhost:7914", "http://evil.test", "null"]) {
+      expect(await upgrade(origin)).toBe(false);
     }
   });
 });

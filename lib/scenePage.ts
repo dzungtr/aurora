@@ -19,12 +19,15 @@ export const SCENE_PAGE_CSP =
  */
 export const SCENE_CONNECTION_ALLOWLIST = "(response-origin);webrtc=block";
 
-export const SCENE_PAGE_HTML = `<!doctype html>
+/** `token` is what the module request must carry when aurora serves the module (sceneAccess.ts). */
+export function scenePageHtml(token?: string): string {
+  const meta = token === undefined ? "" : `<meta name="aurora-scene-token" content="${token}">\n`;
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <title>aurora scene</title>
-<style>html, body { margin: 0; height: 100%; overflow: hidden; } canvas { display: block; }</style>
+${meta}<style>html, body { margin: 0; height: 100%; overflow: hidden; } canvas { display: block; }</style>
 <script type="importmap">
 { "imports": { "three": "${SCENE_LIB_PREFIX}three.module.js", "three/addons/": "${SCENE_LIB_PREFIX}addons/" } }
 </script>
@@ -36,3 +39,4 @@ ${runtime}
 </body>
 </html>
 `;
+}
