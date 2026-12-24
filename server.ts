@@ -12,8 +12,17 @@ import {
   SCENE_PAGE_PATH,
   SCENE_LIB_PREFIX,
   SCENE_MODULE_PREFIX,
+  SCENE_PROBE_TARGET_PATH,
+  SCENE_PROBE_REDIRECT_PATH,
 } from "./lib/routePaths";
-import { SCENE_CONNECTION_ALLOWLIST, SCENE_PAGE_CSP, scenePageHtml } from "./lib/scenePage";
+import {
+  SCENE_CONNECTION_ALLOWLIST,
+  SCENE_PAGE_HEADERS,
+  SCENE_REFUSAL_HTML,
+  scenePageHtml,
+  sceneProbeResponse,
+} from "./lib/scenePage";
+import { canRunScenes } from "./lib/sceneBrowser";
 import { threeLibraryFile } from "./lib/threeLibrary";
 import { cleanMime } from "./lib/mediaMime";
 import { isAllowedOrigin, mintSceneToken, verifySceneToken } from "./lib/sceneAccess";
@@ -61,6 +70,8 @@ function sceneScript(source: string, allowOrigin: "*" | "null", cacheControl: st
     },
   });
 }
+
+const runsScenes = (req: Request) => canRunScenes(req.headers.get("user-agent"), req.headers.get("sec-ch-ua"));
 
 export interface ServerOptions {
   /** Base directory for artifact storage (default ~/.local/share/aurora/artifacts) */
@@ -212,18 +223,14 @@ export function createServer(port: number, options: ServerOptions = {}) {
       [`${FEED_ROUTE_PREFIX}/:sid/:aid`]: indexHtml,
       [SCENE_PAGE_PATH]: {
         GET(req) {
+          if (!runsScenes(req)) return new Response(SCENE_REFUSAL_HTML, { headers: SCENE_PAGE_HEADERS });
           const modulePath = new URL(req.url).searchParams.get("module")?.split("?")[0] ?? "";
           const token = SCENE_MODULE_PATH.test(modulePath) ? mintSceneToken(modulePath) : undefined;
-          return new Response(scenePageHtml(token), {
-            headers: {
-              "content-type": "text/html; charset=utf-8",
-              "content-security-policy": SCENE_PAGE_CSP,
-              "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
-              "cache-control": "no-store",
-            },
-          });
+          return new Response(scenePageHtml(token), { headers: SCENE_PAGE_HEADERS });
         },
       },
+      [SCENE_PROBE_TARGET_PATH]: { GET: () => sceneProbeResponse(SCENE_PROBE_TARGET_PATH)! },
+      [SCENE_PROBE_REDIRECT_PATH]: { GET: () => sceneProbeResponse(SCENE_PROBE_REDIRECT_PATH)! },
       [`${SCENE_LIB_PREFIX}*`]: {
         GET(req) {
           const source = threeLibraryFile(new URL(req.url).pathname.slice(SCENE_LIB_PREFIX.length));
@@ -235,7 +242,9 @@ export function createServer(port: number, options: ServerOptions = {}) {
         async GET(req) {
           const { sid, aid } = (req as any).params ?? {};
           const url = new URL(req.url);
-          if (!verifySceneToken(url.pathname, url.searchParams.get("token"))) return errorResponse(403, "Forbidden");
+          if (!runsScenes(req) || !verifySceneToken(url.pathname, url.searchParams.get("token"))) {
+            return errorResponse(403, "Forbidden");
+          }
           try {
             const artifact = await artifactStore.getArtifact(sid, aid);
             if (artifact?.meta.type !== "scene") return errorResponse(404, "Not found");
@@ -339,7 +348,9 @@ export function createServer(port: number, options: ServerOptions = {}) {
           try {
             const artifact = await artifactStore.getArtifact(sid, aid);
             if (!artifact) return errorResponse(404, "Not found");
-            return Response.json({ session_id: sid, ...artifact });
+            // Scene source reaches a browser only through the gated module URL.
+            const content = artifact.meta.type === "scene" ? "" : artifact.content;
+            return Response.json({ session_id: sid, ...artifact, content });
           } catch (err) {
             return handleError(err);
           }

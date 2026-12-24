@@ -4,6 +4,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import { sceneModulePath, scenePagePath } from "../../lib/routePaths";
+import { SCENE_UNSUPPORTED_MESSAGE } from "../../lib/sceneBrowser";
 import type { Artifact } from "./previewApi";
 
 interface SceneError {
@@ -21,6 +22,7 @@ function SceneFrame({ src, title }: { src: string; title: string }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<SceneError | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
 
   // Layout effect: listening before the page can post its first message.
   useLayoutEffect(() => {
@@ -35,6 +37,7 @@ function SceneFrame({ src, title }: { src: string; title: string }) {
       const message = event.data;
       if (event.source !== frameRef.current?.contentWindow || message?.aurora !== "scene") return;
       if (message.type === "drawn") waiting = false;
+      else if (message.type === "unsupported") setUnsupported(true);
       else if (message.type === "error") {
         cancelAnimationFrame(raf);
         setError({ message: String(message.message), t: typeof message.t === "number" ? message.t : undefined });
@@ -63,7 +66,11 @@ function SceneFrame({ src, title }: { src: string; title: string }) {
   return (
     <div className="aur-scene">
       <iframe ref={frameRef} className="aur-scene__frame" title={title} src={src} sandbox="allow-scripts" />
-      {error ? (
+      {unsupported ? (
+        <p className="aur-scene__status aur-preview__error" role="alert">
+          {SCENE_UNSUPPORTED_MESSAGE}
+        </p>
+      ) : error ? (
         <p className="aur-scene__status aur-preview__error" role="alert">
           Scene error{error.t === undefined ? "" : ` at t = ${error.t.toFixed(2)} s`}: {error.message}
         </p>

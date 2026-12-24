@@ -51,6 +51,11 @@ async function call(name: string, args: Record<string, unknown>) {
 }
 
 const ALLOWLIST = "(response-origin);webrtc=block";
+/** A supported browser; Bun's own user agent is not one. */
+const CHROME = {
+  "user-agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36",
+};
+const asChrome = (url: string, headers: Record<string, string> = {}) => fetch(url, { headers: { ...CHROME, ...headers } });
 const sid = (label: string) => `${label}-${crypto.randomUUID().slice(0, 8)}`;
 const listed = async (session_id: string) => (await call("list_artifacts", { session_id })).sc?.artifacts ?? [];
 
@@ -64,6 +69,7 @@ describe("push_scene", () => {
     const { tools } = await withClient((client) => client.listTools());
     const push = tools.find((t) => t.name === "push_scene")!;
     expect(push.description).toContain("update(t)");
+    expect(push.description).toContain("Chrome or Edge 152");
     expect(push.description).toContain("endless loop");
     expect(push.description).not.toContain("render_scene");
     expect(tools.find((t) => t.name === "read_artifact")!.description).toContain("mermaid | chart | ui | scene");
@@ -125,7 +131,7 @@ describe("scene files over HTTP", () => {
     "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; img-src data: blob:; style-src 'unsafe-inline'";
 
   it("serves the scene page under the sandbox policy, with an import map for three", async () => {
-    const res = await fetch(`${BASE}/scene/page?module=x`);
+    const res = await asChrome(`${BASE}/scene/page?module=x`);
     expect(res.headers.get("content-security-policy")).toBe(POLICY);
     expect(res.headers.get("connection-allowlist")).toBe(ALLOWLIST);
     expect(res.headers.get("content-type")).toContain("text/html");
@@ -135,14 +141,14 @@ describe("scene files over HTTP", () => {
   });
 
   const pageToken = async (modulePath: string) =>
-    (await (await fetch(`${BASE}${scenePagePath(modulePath)}`)).text()).match(/name="aurora-scene-token" content="([^"]+)"/)?.[1];
+    (await (await asChrome(`${BASE}${scenePagePath(modulePath)}`)).text()).match(/name="aurora-scene-token" content="([^"]+)"/)?.[1];
 
   it("serves a scene's source only with the token its scene page carries", async () => {
     const session_id = sid("module");
     const { sc } = await call("push_scene", { session_id, title: "m", code: SCENE });
     const path = `/scene/modules/${session_id}/${sc.artifact_id}`;
     const token = (await pageToken(`${path}?v=1`))!;
-    const res = await fetch(`${BASE}${path}?v=1&token=${token}`);
+    const res = await asChrome(`${BASE}${path}?v=1&token=${token}`);
     expect(res.status).toBe(200);
     expect(res.headers.get("access-control-allow-origin")).toBe("null");
     expect(res.headers.get("content-type")).toContain("text/javascript");
@@ -152,18 +158,53 @@ describe("scene files over HTTP", () => {
     const other = (await call("push_scene", { session_id, title: "other", code: SCENE })).sc;
     const otherToken = await pageToken(`/scene/modules/${session_id}/${other.artifact_id}`);
     for (const query of ["", "?token=", "?token=nonsense", `?token=${token}0`, `?token=${otherToken}`]) {
-      const refused = await fetch(`${BASE}${path}${query}`);
+      const refused = await asChrome(`${BASE}${path}${query}`);
       expect(refused.status).toBe(403);
       expect(refused.headers.get("access-control-allow-origin")).toBeNull();
     }
   });
 
   it("keeps the scene page unreadable to other origins and mints tokens only for module paths", async () => {
-    const res = await fetch(`${BASE}${scenePagePath("/scene/modules/a/b")}`, { headers: { origin: "http://evil.test" } });
+    const res = await asChrome(`${BASE}${scenePagePath("/scene/modules/a/b")}`, { origin: "http://evil.test" });
     expect(res.headers.get("access-control-allow-origin")).toBeNull();
     for (const module of ["x", "/api/preview/sessions", "http://evil.test/scene/modules/a/b"]) {
       expect(await pageToken(module)).toBeUndefined();
     }
+  });
+
+  it("gives a browser without the network block no token, no runtime and no source", async () => {
+    const session_id = sid("old");
+    const { sc } = await call("push_scene", { session_id, title: "m", code: SCENE });
+    const path = `/scene/modules/${session_id}/${sc.artifact_id}`;
+    const token = await pageToken(path);
+    const firefox = { "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0" };
+    const old = { "sec-ch-ua": '"Google Chrome";v="151", "Chromium";v="151"' };
+    for (const headers of [firefox, { ...CHROME, ...old }]) {
+      const page = await (await fetch(`${BASE}${scenePagePath(path)}`, { headers })).text();
+      expect(page).toContain('type: "unsupported"');
+      expect(page).toContain("Chrome or Edge 152");
+      expect(page).not.toContain("aurora-scene-token");
+      expect(page).not.toContain("import(");
+      expect((await fetch(`${BASE}${path}?token=${token}`, { headers })).status).toBe(403);
+    }
+  });
+
+  it("serves the two probe URLs the page tests the block with", async () => {
+    const target = await fetch(`${BASE}/scene/probe/target`);
+    expect(target.status).toBe(200);
+    expect(target.headers.get("content-type")).toContain("text/javascript");
+    const redirect = await fetch(`${BASE}/scene/probe/redirect`, { redirect: "manual" });
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("location")).toBe("/scene/probe/target");
+    expect(redirect.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("never sends scene source through the browser API", async () => {
+    const session_id = sid("api");
+    const { sc } = await call("push_scene", { session_id, title: "m", code: SCENE });
+    const body = await (await asChrome(`${BASE}/api/preview/sessions/${session_id}/artifacts/${sc.artifact_id}`)).json();
+    expect(body.meta.type).toBe("scene");
+    expect(body.content).toBe("");
   });
 
   it("serves only scenes as modules", async () => {
@@ -171,7 +212,7 @@ describe("scene files over HTTP", () => {
     const { sc } = await call("push_markdown", { session_id, title: "m", content: "export default 1" });
     for (const id of [sc.artifact_id, "nope"]) {
       const path = `/scene/modules/${session_id}/${id}`;
-      expect((await fetch(`${BASE}${path}?token=${await pageToken(path)}`)).status).toBe(404);
+      expect((await asChrome(`${BASE}${path}?token=${await pageToken(path)}`)).status).toBe(404);
     }
   });
 

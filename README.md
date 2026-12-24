@@ -77,7 +77,7 @@ Aurora exposes MCP over **Streamable HTTP** at a fixed localhost URL (default `h
 | --- | --- |
 | `push_markdown` | Render a markdown document in the preview |
 | `push_mermaid` | Render a mermaid diagram |
-| `push_scene` | Show a Three.js scene live, run sandboxed with no network (syntax and imports checked on push, not rendered) |
+| `push_scene` | Show a Three.js scene live, run sandboxed with no network; viewing needs Chrome or Edge 152+ (syntax and imports checked on push, not rendered) |
 | `push_chart` | Render an ECharts chart (typed contract — `chart_type` + data, not raw options) |
 | `push_image` | Push an image artifact (path, base64, or URL — snapshotted into aurora's store) |
 | `push_video` | Push a video artifact (same snapshot semantics) |

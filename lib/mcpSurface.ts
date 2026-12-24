@@ -1148,7 +1148,7 @@ function registerMediaTool(
   );
 }
 
-const PUSH_SCENE_DESCRIPTION = `Push a Three.js scene to an aurora preview session, shown live to the human. Returns a deep link and the artifact_id. Only syntax, the default export and imports are checked: the scene is NOT run or rendered by this call.
+const PUSH_SCENE_DESCRIPTION = `Push a Three.js scene to an aurora preview session, shown live to the human in Chrome or Edge 152+ (other browsers show why they cannot run it, instead of the scene). Returns a deep link and the artifact_id. Only syntax, the default export and imports are checked: the scene is NOT run or rendered by this call.
 
 The code is a JavaScript module (no TypeScript, no JSX), at most ${SCENE_SOURCE_CAP_BYTES / 1024} KiB:
 

@@ -28,7 +28,7 @@ export function verifySceneToken(modulePath: string, token: string | null, now =
 
 /**
  * May a WebSocket upgrade with this Origin header proceed? Browsers always send
- * it; other clients may not. Allowed: aurora as the request addressed it, or
+ * it; other clients may not. Allowed: aurora's own origin, or
  * the configured public URL.
  */
 export function isAllowedOrigin(origin: string | null, host: string | null, publicUrl?: string): boolean {

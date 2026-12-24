@@ -109,6 +109,15 @@ describe("SceneViewer", () => {
     expect(times()).toEqual([0]);
   });
 
+  test("explains why a scene does not run in this browser", async () => {
+    await mount();
+    await fromPage({ type: "unsupported" });
+    expect(host.textContent).toContain("Chrome or Edge 152");
+    expect(host.textContent).not.toContain("Loading scene");
+    await tick(0);
+    expect(posted).toEqual([]);
+  });
+
   test("ignores messages from any window but its own frame", async () => {
     await mount();
     await fromPage({ type: "error", message: "forged" }, {});
