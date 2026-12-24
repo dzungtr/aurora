@@ -7,7 +7,7 @@ Single-instance artifact host for TUI coding agents. Agents push artifacts over 
 ### Artifacts & sessions
 
 **Artifact**:
-One pushed item — markdown report, mermaid diagram, chart, UI artifact, image, audio, or video — stored as an immutable snapshot.
+One pushed item — markdown report, mermaid diagram, chart, UI artifact, scene, image, audio, or video — stored as an immutable snapshot.
 _Avoid_: page, document, file
 
 **Session**:
@@ -29,7 +29,7 @@ _Avoid_: cache, copy, blob
 ### Rendering
 
 **House theme**:
-The single styling definition (ECharts theme JSON, markdown/mermaid styling) applied to every artifact. Agents never control styling. Dark mode has one look; light mode offers viewer-chosen palettes (ADR-0012).
+The single styling definition (ECharts theme JSON, markdown/mermaid styling) applied to every artifact. Agents never control styling, except inside a scene's canvas (ADR-0014). Dark mode has one look; light mode offers viewer-chosen palettes (ADR-0012).
 _Avoid_: skin, template
 
 **Palette**:
@@ -56,6 +56,16 @@ _Avoid_: spec, layout, source file
 **Patch**:
 A push mode sending only changed statements; merged server-side into a new full-program snapshot, never stored as a delta.
 _Avoid_: diff, delta, partial update
+
+### Scenes
+
+**Scene**:
+An artifact whose snapshot is an agent-written Three.js module, shown live in a sandbox on aurora's clock (ADR-0014).
+_Avoid_: 3D video, animation, model
+
+**Still**:
+One image of a scene at a chosen time, returned to the agent and never stored.
+_Avoid_: screenshot, frame, thumbnail
 
 ### Reading briefing
 
@@ -108,7 +118,7 @@ The contract that `list_artifacts` returns type/mime/size per artifact so the mo
 _Avoid_: content negotiation, transcoding
 
 **Type-mapped response**:
-`read_artifact`'s per-type output: markdown → full text; mermaid/chart/ui → capped text with offset continuation; image → MCP image content block; audio/video → unsupported-type message, bytes never cross MCP.
+`read_artifact`'s per-type output: markdown → full text; mermaid/chart/ui/scene → capped text with offset continuation; image → MCP image content block; audio/video → unsupported-type message, bytes never cross MCP.
 _Avoid_: raw download, blob response
 
 ### Search
