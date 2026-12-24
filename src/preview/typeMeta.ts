@@ -7,6 +7,7 @@ const TYPE_META: Record<string, { label: string; icon: string; dark: string; lig
   chart: { label: "Chart", icon: "uil:chart", dark: "#9575cd", light: "#5e35b1" },
   mermaid: { label: "Diagram", icon: "uil:sitemap", dark: "#4db6ac", light: "#00796b" },
   ui: { label: "UI", icon: "uil:apps", dark: "#81c784", light: "#2e7d32" },
+  scene: { label: "Scene", icon: "uil:cube", dark: "#4fc3f7", light: "#0277bd" },
   image: { label: "Image", icon: "uil:image", dark: "#ffb74d", light: "#ef6c00" },
   video: { label: "Video", icon: "uil:video", dark: "#f06292", light: "#c2185b" },
   audio: { label: "Audio", icon: "uil:music", dark: "#66bb6a", light: "#2e7d32" },

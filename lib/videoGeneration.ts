@@ -184,7 +184,8 @@ export class VideoJobService {
       session_id: job.session_id,
       title: job.title,
       type: "video",
-      source: { base64: Buffer.from(video.bytes).toString("base64"), mime: video.mime },
+      // Some providers label downloads application/octet-stream.
+      source: { base64: Buffer.from(video.bytes).toString("base64"), mime: video.mime.startsWith("video/") ? video.mime : "video/mp4" },
       artifact_id: job.target_artifact_id ?? undefined,
     });
     this.options.liveBus?.broadcast(artifactEvent(result));

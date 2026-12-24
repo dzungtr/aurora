@@ -7,6 +7,7 @@ import { ChartView, parseChartContract, type ChartContract } from "./ChartView";
 import { MediaArtifact } from "./MediaArtifact";
 import { MermaidArtifact } from "./MermaidArtifact";
 import { UiArtifact } from "./UiArtifact";
+import { SceneViewer } from "./SceneViewer";
 import type { Artifact } from "./previewApi";
 
 export interface ArtifactStageProps {
@@ -81,6 +82,15 @@ export function ArtifactStage({ artifact: current, frame }: ArtifactStageProps) 
           <div className="aur-stack3__caption aur-stack3__captionmono">
             push_ui · composed with the aurora component library
           </div>
+        </div>
+      );
+    case "scene":
+      return (
+        <div className="aur-stack3__pane-card">
+          <div className="aur-stack3__cardbox aur-stack3__cardbox--scene">
+            <SceneViewer artifact={current} />
+          </div>
+          <div className="aur-stack3__caption aur-stack3__captionmono">push_scene · rendered live in a sandbox</div>
         </div>
       );
     case "image":

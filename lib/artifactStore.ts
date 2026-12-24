@@ -4,6 +4,7 @@ import { writeFileSync, renameSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sniffAudioMime } from "./audioMime";
+import { cleanMime } from "./mediaMime";
 
 /** Fails a push when base64/url media exceeds the shared size cap. */
 export class MediaSizeCapError extends Error {
@@ -80,6 +81,8 @@ export interface ArtifactMeta {
   size?: number;
   /** audio artifacts: optional transcript (lyrics, narration text) */
   transcript?: string;
+  /** scene artifacts: optional description, the searchable summary of the code */
+  description?: string;
 }
 
 export interface PushMediaInput {
@@ -106,6 +109,8 @@ export interface PushMarkdownInput {
   type?: string;
   /** declare/upgrade the session as a channel (sticky), optionally setting retention */
   channel?: ChannelOptions;
+  /** scene artifacts: stored in the metadata */
+  description?: string;
 }
 
 export interface PushChartInput {
@@ -221,9 +226,7 @@ export class ArtifactStore {
   ): Promise<{ meta: ArtifactMeta; content: string } | null> {
     const meta = await this.getArtifactMeta(sessionId, artifactId);
     if (!meta) return null;
-    // content file name follows the artifact type (markdown → content.md,
-    // chart → content.json); unknown types fall back to content.md
-    const file = meta.type === "chart" ? "content.json" : "content.md";
+    const file = contentFile(meta.type);
     let content = "";
     try {
       content = await readFile(join(artifactDir(this.baseDir, sessionId, artifactId), file), "utf-8");
@@ -338,6 +341,7 @@ export class ArtifactStore {
     // formats, pushed files carry agent-declared mimes); sniff-miss falls
     // back to the declared mime without error.
     if (input.type === "audio") mime = sniffAudioMime(bytes, mime);
+    mime = checkedMediaMime(input.type, mime);
 
     const now = new Date().toISOString();
     const session = await this.ensureSession(input.session_id, input.session_title, now, input.channel);
@@ -442,6 +446,22 @@ export class ArtifactStore {
     return this.pushArtifact({ ...input, content: input.program, type: "ui" });
   }
 
+  /**
+   * Push a Scene (ADR-0014): the module source is stored exactly as given.
+   * The caller has already run `checkScene` on it. Same session/replace
+   * semantics as pushMarkdown.
+   */
+  async pushScene(input: {
+    session_id: string;
+    title: string;
+    code: string;
+    description?: string;
+    artifact_id?: string;
+    session_title?: string;
+  }): Promise<PushResult> {
+    return this.pushArtifact({ ...input, content: input.code, type: "scene" });
+  }
+
   private async pushArtifact(input: PushMarkdownInput): Promise<PushResult> {
     validateId(input.session_id);
     if (input.artifact_id !== undefined) validateId(input.artifact_id);
@@ -467,15 +487,33 @@ export class ArtifactStore {
       title: input.title,
       created_at: existing?.created_at ?? now,
       updated_at: now,
+      ...(input.description !== undefined ? { description: input.description } : {}),
     };
 
     await mkdir(dir, { recursive: true });
     atomicWriteFileSync(join(dir, "meta.json"), JSON.stringify(artifact, null, 2));
-    atomicWriteFileSync(join(dir, input.type === "chart" ? "content.json" : "content.md"), input.content);
+    atomicWriteFileSync(join(dir, contentFile(artifact.type)), input.content);
 
     const pruned = await this.pruneChannel(input.session_id, now, artifactId);
     return { session, artifact, created: !existing, pruned };
   }
+}
+
+/** Text snapshot file name per artifact type; unknown types use content.md. */
+function contentFile(type: string): string {
+  if (type === "chart") return "content.json";
+  return type === "scene" ? "content.js" : "content.md";
+}
+
+/**
+ * The stored mime becomes the blob's content-type, so only the checked type is
+ * kept, without parameters, and it must be media of the pushed kind, never a
+ * document such as text/html. WebM audio is often typed video/webm.
+ */
+function checkedMediaMime(type: PushMediaInput["type"], mime: string): string {
+  const checked = cleanMime(mime.split(";")[0]!);
+  if (checked?.startsWith(`${type}/`) || (type === "audio" && checked === "video/webm")) return checked!;
+  throw new MediaSourceError(`push_${type} needs ${type === "video" ? "a" : "an"} ${type}/* mime type, got "${mime}"`);
 }
 
 /** Read source bytes per variant, enforcing the size cap on base64 and url. */

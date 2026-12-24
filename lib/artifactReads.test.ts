@@ -168,3 +168,19 @@ describe("READ_ARTIFACT_TYPE_TABLE", () => {
     expect(READ_ARTIFACT_TYPE_TABLE).toContain(`${IMAGE_READ_CAP_BYTES / 1048576} MiB`);
   });
 });
+
+describe("scene reads", () => {
+  const meta = { artifact_id: "s", seq: 1, type: "scene", title: "t", created_at: "", updated_at: "" };
+
+  it("returns the source only, paged under the capped-text rules", () => {
+    expect(mapArtifactToContent({ ...meta, description: "d" }, { text: "export default 1" })).toEqual([
+      { type: "text", text: "export default 1" },
+    ]);
+    const [block] = mapArtifactToContent(meta, { text: "x".repeat(TEXT_READ_CAP_BYTES + 1) });
+    expect((block as { text: string }).text).toContain(`offset=${TEXT_READ_CAP_BYTES}`);
+  });
+
+  it("lists scene in the type table", () => {
+    expect(READ_ARTIFACT_TYPE_TABLE).toContain("mermaid | chart | ui | scene → text");
+  });
+});

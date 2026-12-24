@@ -95,3 +95,15 @@ describe("ArtifactStage frame=page", () => {
     }
   });
 });
+
+describe("ArtifactStage scene", () => {
+  test("both frames run scene code only in a frame sandboxed without same-origin", () => {
+    for (const frame of ["card", "page"] as const) {
+      const out = html(make("scene", "export default 1"), frame);
+      expect(out).toContain('sandbox="allow-scripts"');
+      expect(out).not.toContain("allow-same-origin");
+      expect(out).toContain("/scene/page?module=");
+      expect(out).not.toContain("export default");
+    }
+  });
+});

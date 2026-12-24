@@ -7,7 +7,7 @@ import type { ArtifactMeta } from "./artifactStore";
  * module-level state is the cap constants below.
  */
 
-/** Per-call cap for the paged text types (mermaid/chart/ui); markdown is uncapped. */
+/** Per-call cap for the paged text types (mermaid/chart/ui/scene); markdown is uncapped. */
 export const TEXT_READ_CAP_BYTES = 256 * 1024;
 
 /** Decoded cap for inline image blocks; larger blobs are named by URL instead. */
@@ -40,7 +40,7 @@ const UNSUPPORTED_TYPES = new Set(["audio", "video"]);
 export const READ_ARTIFACT_TYPE_TABLE = [
   "read_artifact response by artifact type:",
   "- markdown → full text, never truncated",
-  `- mermaid | chart | ui → text, capped at ${TEXT_READ_CAP_BYTES / 1024} KiB per call; the truncation marker states total size and the offset to continue from (pass offset=<n>)`,
+  `- mermaid | chart | ui | scene → text, capped at ${TEXT_READ_CAP_BYTES / 1024} KiB per call; the truncation marker states total size and the offset to continue from (pass offset=<n>)`,
   `- image → MCP image content block (base64) when ≤${IMAGE_READ_CAP_BYTES / 1048576} MiB decoded; above that a text error names the blob URL`,
   "- audio | video → unsupported-type text message with the deep link; bytes never cross MCP",
 ].join("\n");
@@ -48,8 +48,8 @@ export const READ_ARTIFACT_TYPE_TABLE = [
 /**
  * Map one artifact to the MCP content blocks its type allows.
  *
- * Precondition: `meta.type` is one of the seven known artifact types and the
- * payload shape matches it (text for markdown/mermaid/chart/ui, bytes for
+ * Precondition: `meta.type` is one of the eight known artifact types and the
+ * payload shape matches it (text for markdown/mermaid/chart/ui/scene, bytes for
  * image, null for audio/video).
  */
 export function mapArtifactToContent(
@@ -67,7 +67,7 @@ export function mapArtifactToContent(
   if (UNCAPPED_TEXT_TYPES.has(meta.type)) {
     return [{ type: "text", text }];
   }
-  // mermaid/chart/ui — and, defensively, any type outside the known seven —
+  // mermaid/chart/ui/scene — and, defensively, any type outside the known eight —
   // page through the 256 KiB cap rather than risking a context-blowing read.
   return cappedText(meta, text, opts.offset ?? 0);
 }
