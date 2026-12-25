@@ -212,6 +212,62 @@ export default function () {}`;
     expect((await timed(SPHERES, [0])).status).toBe("ok");
   }, 60_000);
 
+  const noise = (size: number) => `const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = ${size};
+  const context = canvas.getContext('2d');
+  const pixels = context.createImageData(${size}, ${size});
+  for (let i = 0; i < pixels.data.length; i++) pixels.data[i] = (i & 3) === 3 ? 255 : (Math.random() * 256) | 0;
+  context.putImageData(pixels, 0, 0);`;
+  const textured = (size: number, map: string) => `import * as THREE from 'three';
+export default async function () {
+  ${noise(size)}
+  const map = ${map};
+  const scene = new THREE.Scene();
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map })));
+  return { scene, camera: new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1) };
+}`;
+
+  it("names a large data: image as the cause, and draws it the ways it suggests", async () => {
+    const before = await openContexts();
+    const load = (source: string) => `await new THREE.TextureLoader().loadAsync(${source})`;
+    const failure = render(textured(2048, load("canvas.toDataURL()")), { times: [0], ...SIZE });
+    await expect(failure).rejects.toThrow("data: URL");
+    await Bun.sleep(1500);
+    expect(await openContexts()).toBe(before);
+    for (const map of [
+      "new THREE.CanvasTexture(canvas)",
+      load("URL.createObjectURL(await new Promise((done) => canvas.toBlob(done)))"),
+    ]) {
+      expect((await timed(textured(2048, map), [0])).status).toBe("ok");
+    }
+  }, 60_000);
+
+  it("stops a scene that makes the browser send too much in total, leaving nothing behind", async () => {
+    const before = await openContexts();
+    const code = `let sent = 0;
+const go = () => {
+  for (let i = 0; i < 20 && sent < 1500; i++) new Image().src = 'https://scene.aurora.invalid/' + 'x'.repeat(1.9e6) + sent++;
+  if (sent < 1500) setTimeout(go, 0);
+};
+go();
+await new Promise(() => {});
+export default function () {}`;
+    await expect(render(code, { times: [0], ...SIZE })).rejects.toThrow("in total");
+    await Bun.sleep(1500);
+    expect(await openContexts()).toBe(before);
+    expect((await timed(SPHERES, [0])).status).toBe("ok");
+  }, 60_000);
+
+  it("fits six of the least compressible stills at the largest size", async () => {
+    const still = textured(1280, "new THREE.CanvasTexture(canvas)").replace(
+      "export default",
+      "export const duration = 10;\nexport default"
+    );
+    const result = await timed(still, [0, 1, 2, 3, 4, 5], { width: 1280, height: 1280 });
+    expect(result.status).toBe("ok");
+    expect(result.stills).toHaveLength(6);
+  }, 60_000);
+
   it("gives a scene no network beyond its own files", async () => {
     let hits = 0;
     const outside = Bun.serve({ port: 0, hostname: "0.0.0.0", fetch: () => (hits++, new Response("")) });

@@ -1170,7 +1170,7 @@ Rules:
 - aurora owns the renderer, canvas, clock and resizing: do not create a renderer, add elements or start an animation loop.
 - Every loop must end: an endless loop freezes the human's whole aurora tab.
 - update(t) must compute the whole scene from t alone; never accumulate state between frames, or moments cannot be shown out of order.
-- Import only 'three' and 'three/addons/*'. The scene has no network: no remote textures, fonts or models (data: and blob: images work; await them in the default export).
+- Import only 'three' and 'three/addons/*'. The scene has no network: no remote textures, fonts or models (data: and blob: images work; await them in the default export). Large data: URLs can fail a headless render, so for images over a few MB use THREE.CanvasTexture or a blob: URL.
 - Push the same artifact_id to fix or update a scene. It replaces title, description and code.`;
 
 const RENDER_NEXT_STEP =

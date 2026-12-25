@@ -134,6 +134,32 @@ describe("createSceneRenderer without a browser", () => {
     await expect(render("x", SIZE)).rejects.toThrow("connection to the rendering browser was lost");
   }, 2000);
 
+  it.each([
+    ["message", "data: URL"],
+    ["total", "in total"],
+  ] as const)("names the cause when the %s limit drops the connection", async (limit, cause) => {
+    let lose!: () => void;
+    let drop!: (limit: "message" | "total") => void;
+    const browser = {
+      connected: true,
+      once: (_: string, fn: () => void) => (lose = fn),
+      createBrowserContext: async () => ({
+        newPage: () => {
+          browser.connected = false;
+          drop(limit);
+          lose();
+          return new Promise(() => {});
+        },
+        close: async () => {},
+      }),
+      disconnect: async () => {},
+    };
+    const connect = async (_: string, onDrop?: typeof drop) => ((drop = onDrop!), browser as any);
+    const failure = createSceneRenderer("http://x:1", { connect, limitMs: 5000 })("x", SIZE);
+    await expect(failure).rejects.toThrow(cause);
+    await expect(failure).rejects.toThrow("CanvasTexture or a blob: URL");
+  }, 2000);
+
   it("reports a browser it cannot reach, not a scene error", async () => {
     const closed = Bun.serve({ port: 0, fetch: () => new Response() });
     const port = closed.port;

@@ -7,7 +7,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
-import { openCdpTransport } from "./cdpTransport";
+import { CDP_MAX_MESSAGE_BYTES, CDP_MAX_TOTAL_BYTES, openCdpTransport, type CdpLimit } from "./cdpTransport";
 import { SCENE_LIB_PREFIX, SCENE_MODULE_PREFIX, SCENE_PAGE_PATH, scenePagePath } from "./routePaths";
 import { SCENE_MIN_CHROMIUM } from "./sceneBrowser";
 import { SCENE_PAGE_HEADERS, scenePageHtml, sceneProbeResponse } from "./scenePage";
@@ -50,10 +50,24 @@ export class BrowserUnavailableError extends Error {}
 export class RendererBusyError extends Error {}
 export class InvalidTimesError extends Error {}
 
-const connectionLost = () =>
+const MIB = 1024 * 1024;
+const LIMIT_CAUSES: Record<CdpLimit, string> = {
+  message:
+    `it sent a message over ${CDP_MAX_MESSAGE_BYTES / MIB} MiB, most often an image or other resource loaded ` +
+    "from a data: URL, or a very large thrown error",
+  total:
+    `it sent more than ${CDP_MAX_TOTAL_BYTES / MIB} MiB in total, from very large or very many URLs (including ` +
+    "data: URLs), frame names or thrown errors",
+};
+
+const connectionLost = (limit?: CdpLimit) =>
   new BrowserUnavailableError(
-    "The connection to the rendering browser was lost during the render, so nothing was returned. A scene that " +
-      "logs or posts very large messages can cause this; otherwise ask the human to check the browser service."
+    limit
+      ? "The connection to the rendering browser was lost during the render, so nothing was returned: the scene " +
+        `made the browser send too much, as ${LIMIT_CAUSES[limit]}. Load large images with THREE.CanvasTexture ` +
+        "or a blob: URL instead of a data: URL."
+      : "The connection to the rendering browser was lost during the render, so nothing was returned. Ask the " +
+        "human to check the browser service."
   );
 
 const unreachable = () =>
@@ -104,7 +118,7 @@ export async function sceneFile(url: string, code: string): Promise<Response | n
 }
 
 /** Chrome refuses a debugging request addressed to a hostname, so it is resolved on every connection. */
-export async function connectBrowser(browserUrl: string): Promise<Browser> {
+export async function connectBrowser(browserUrl: string, onDrop?: (limit: CdpLimit) => void): Promise<Browser> {
   const url = new URL(browserUrl);
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (!isIP(host)) {
@@ -114,7 +128,7 @@ export async function connectBrowser(browserUrl: string): Promise<Browser> {
   const { default: puppeteer } = await import("puppeteer-core");
   const version = await fetch(`${url.origin}/json/version`, { signal: AbortSignal.timeout(SCENE_RENDER_LIMIT_MS) });
   const { webSocketDebuggerUrl } = (await version.json()) as { webSocketDebuggerUrl: string };
-  const transport = await openCdpTransport(webSocketDebuggerUrl);
+  const transport = await openCdpTransport(webSocketDebuggerUrl, onDrop);
   try {
     const browser = await puppeteer.connect({
       transport,
@@ -311,7 +325,7 @@ async function draw(page: Page, messages: ReturnType<typeof createInbox>, t: num
 }
 
 export interface SceneRendererOptions {
-  connect?: (browserUrl: string) => Promise<Browser>;
+  connect?: typeof connectBrowser;
   limitMs?: number;
   connectMs?: number;
   /** Kept back from the limit for closing the browser context */
@@ -322,8 +336,9 @@ export function createSceneRenderer(browserUrl: string, options: SceneRendererOp
   const { connect = connectBrowser, limitMs = SCENE_RENDER_LIMIT_MS, connectMs = 5000, cleanupMs = 2000 } = options;
 
   async function render(code: string, request: RenderRequest, deadline: number): Promise<RenderResult> {
+    let dropped: CdpLimit | undefined;
     const opening = (async () => {
-      const browser = await connect(browserUrl);
+      const browser = await connect(browserUrl, (limit) => (dropped = limit));
       try {
         return { browser, context: await browser.createBrowserContext() };
       } catch (err) {
@@ -343,7 +358,7 @@ export function createSceneRenderer(browserUrl: string, options: SceneRendererOp
     const { browser, context } = opened;
     const progress: Progress = { stills: [], errors: [] };
     // A page waiting for a message would otherwise wait out the whole limit.
-    const lost = new Promise<never>((_, reject) => browser.once("disconnected", () => reject(connectionLost())));
+    const lost = new Promise<never>((_, reject) => browser.once("disconnected", () => reject(connectionLost(dropped))));
     lost.catch(() => {});
     try {
       const drawing = drawStills(context, code, request, progress);
@@ -362,7 +377,7 @@ export function createSceneRenderer(browserUrl: string, options: SceneRendererOp
     } catch (err) {
       if (err instanceof InvalidTimesError || err instanceof BrowserUnavailableError) throw err;
       console.error("render_scene failed:", err);
-      if (!browser.connected) throw connectionLost();
+      if (!browser.connected) throw connectionLost(dropped);
       throw new BrowserUnavailableError(
         `The rendering browser failed: ${err instanceof Error ? err.message : String(err)}`
       );

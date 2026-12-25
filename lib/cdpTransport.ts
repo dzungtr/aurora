@@ -1,8 +1,9 @@
 /**
  * WebSocket client for the DevTools connection, as a puppeteer transport.
- * Scene code decides how much the browser sends, so a message over the limit
- * must be refused by its declared length, before it is held in memory. Bun's
- * `ws`, which puppeteer would otherwise use, ignores `maxPayload`.
+ * Scene code decides how much the browser sends, so both one message and the
+ * whole connection are limited. A message over its limit is refused by its
+ * declared length, before it is held in memory. Bun's `ws`, which puppeteer
+ * would otherwise use, ignores `maxPayload`.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { connect } from "node:net";
@@ -10,6 +11,11 @@ import type { ConnectionTransport } from "puppeteer-core";
 
 /** Room for a 1280x1280 still of pure noise, about 7 MB as base64. */
 export const CDP_MAX_MESSAGE_BYTES = 12 * 1024 * 1024;
+/** Six such stills are about 40 MB; a connection serves one render. */
+export const CDP_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+
+/** Which limit the connection was dropped for */
+export type CdpLimit = "message" | "total";
 
 const TEXT = 0x1;
 const CONTINUATION = 0x0;
@@ -34,7 +40,7 @@ function frame(opcode: number, payload: Buffer): Buffer {
 }
 
 /** Connects to a `ws://` URL. */
-export function openCdpTransport(url: string): Promise<ConnectionTransport> {
+export function openCdpTransport(url: string, onDrop?: (limit: CdpLimit) => void): Promise<ConnectionTransport> {
   const { hostname, port, pathname, host } = new URL(url);
   const socket = connect(Number(port || 80), hostname.replace(/^\[|\]$/g, ""));
   const key = randomBytes(16).toString("base64");
@@ -45,6 +51,7 @@ export function openCdpTransport(url: string): Promise<ConnectionTransport> {
   let chunks: Buffer[] = [];
   let size = 0;
   let wanted = 1;
+  let total = 0;
   let upgraded = false;
   let fragments: Buffer[] = [];
   let fragmentBytes = 0;
@@ -60,10 +67,15 @@ export function openCdpTransport(url: string): Promise<ConnectionTransport> {
     },
   };
 
-  const drop = (reason: string) => {
+  const drop = (limit: CdpLimit) => {
+    const reason =
+      limit === "message"
+        ? `a message was over ${CDP_MAX_MESSAGE_BYTES} bytes`
+        : `over ${CDP_MAX_TOTAL_BYTES} bytes were received in total`;
     console.error(`Rendering browser connection dropped: ${reason}`);
     chunks = [];
     fragments = [];
+    onDrop?.(limit);
     socket.destroy();
   };
 
@@ -77,7 +89,7 @@ export function openCdpTransport(url: string): Promise<ConnectionTransport> {
     if (buffer.length < wanted) return null;
     const length = short < 126 ? short : short === 126 ? buffer.readUInt16BE(2) : Number(buffer.readBigUInt64BE(2));
     if (fragmentBytes + length > CDP_MAX_MESSAGE_BYTES) {
-      drop(`a message was over ${CDP_MAX_MESSAGE_BYTES} bytes`);
+      drop("message");
       return null;
     }
     wanted = start + length;
@@ -113,6 +125,8 @@ export function openCdpTransport(url: string): Promise<ConnectionTransport> {
     });
     socket.on("data", (chunk: Buffer) => {
       if (socket.destroyed) return;
+      total += chunk.length;
+      if (total > CDP_MAX_TOTAL_BYTES) return drop("total");
       chunks.push(chunk);
       size += chunk.length;
       if (size < wanted) return;
@@ -130,6 +144,7 @@ export function openCdpTransport(url: string): Promise<ConnectionTransport> {
         resolve(transport);
       }
       for (let rest = readFrame(buffer); rest; rest = readFrame(buffer)) buffer = rest;
+      if (socket.destroyed) return;
       chunks = [buffer];
       size = buffer.length;
     });
