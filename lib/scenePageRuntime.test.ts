@@ -321,6 +321,48 @@ describe("scene page named views", () => {
     }
   });
 
+  it("frames a sprite as it faces the camera, with its centre and rotation", async () => {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ rotation: Math.PI / 2 }));
+    sprite.scale.set(8, 2, 1);
+    sprite.center.set(0, 0.5);
+    sprite.position.set(3, 4, 5);
+    const scene = new THREE.Scene().add(sprite);
+    const page = await run(() => ({ camera: new THREE.OrthographicCamera(-4, 4, 2, -2, 0.1, 10), scene }));
+    await page.post({ type: "time", t: 0 });
+    for (const [name, , right, up] of VIEWS) {
+      await page.post({ type: "camera", camera: name });
+      // Turned a quarter about its left edge: 2 wide around the anchor, 8 up from it.
+      const corners = [-1, 1].flatMap((x) =>
+        [0, 8].map((y) =>
+          new THREE.Vector3(3, 4, 5)
+            .addScaledVector(new THREE.Vector3(...right), x)
+            .addScaledVector(new THREE.Vector3(...up), y)
+            .applyMatrix4(page.drawn.at(-1)!.viewProjection)
+        )
+      );
+      expectFramed(corners);
+    }
+  });
+
+  it("draws named views without fog, and leaves the scene's fog as it was", async () => {
+    for (const fog of [new THREE.Fog(0, 10, 30), new THREE.FogExp2(0, 0.1)]) {
+      const scene = new THREE.Scene().add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2)));
+      scene.fog = fog;
+      const seen: object[] = [];
+      const page = await run(() => ({
+        camera: new THREE.PerspectiveCamera(),
+        scene,
+        render: () => void seen.push({ ...scene.fog }),
+      }));
+      const own = { ...fog };
+      await page.post({ type: "time", t: 0 });
+      await page.post({ type: "camera", camera: "front" });
+      await page.post({ type: "camera", camera: { position: [0, 0, 20], target: [0, 0, 0] } });
+      expect(seen[1]).toMatchObject(fog instanceof THREE.FogExp2 ? { density: 0 } : { near: 1e9, far: 2e9 });
+      expect([seen[0], seen[2], { ...fog }]).toEqual([own, own, own]);
+    }
+  });
+
   for (const [label, content] of [
     ["an empty scene", () => new THREE.Scene()],
     ["a single point", () => new THREE.Scene().add(new THREE.Points(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3()])))],

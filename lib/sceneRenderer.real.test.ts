@@ -431,4 +431,60 @@ export default async function () {
       expect(dimensions(png!)).toEqual(SIZE);
     }
   }, 60_000);
+
+  /** Spheres along z, each under a green sprite label, seen by a camera that only zooms to fit. */
+  const labelled = (zs: number[], width: number, height: number) => `import * as THREE from 'three';
+export default function () {
+  const scene = new THREE.Scene();
+  for (const z of ${JSON.stringify(zs)}) {
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshBasicMaterial({ color: 0xffaa00 }));
+    ball.position.z = z;
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x00ff00 }));
+    label.position.set(0, 1.8, z);
+    label.scale.set(${width}, ${height}, 1);
+    scene.add(ball, label);
+  }
+  const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 50);
+  camera.position.z = 20;
+  return { scene, camera };
+}`;
+  const green = (r: number, g: number, b: number) => r < 60 && g > 200 && b < 60;
+
+  for (const [name, camera, code] of [
+    ["a row of labels from the side", "side", labelled([-6, 0, 6], 4, 1)],
+    ["a wide label from the side", "side", labelled([0], 8, 1)],
+    ["a tall label from the top", "top", labelled([0], 1, 8)],
+  ] as const) {
+    it(`keeps sprites in frame: ${name}`, async () => {
+      const [png] = await view(code, camera);
+      await keep(`sprites-${name.replaceAll(" ", "-")}`, png!);
+      const label = find(png!, green);
+      expect(label.count).toBeGreaterThan(1000);
+      expect(label.clipped).toBe(false);
+    }, 60_000);
+  }
+
+  it("leaves fog out of a named view only", async () => {
+    const foggy = `import * as THREE from 'three';
+export default function ({ width, height }) {
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x000000, 10, 30);
+  for (const x of [-15, 15]) {
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(3), new THREE.MeshBasicMaterial({ color: 0xffaa00 }));
+    ball.position.x = x;
+    scene.add(ball);
+  }
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.z = 25;
+  return { scene, camera };
+}`;
+    const [own] = await view(foggy, undefined);
+    for (const camera of ["front", "top"] as const) {
+      const [png] = await view(foggy, camera);
+      await keep(`fog-${camera}`, png!);
+      expect(find(png!, orange).count).toBeGreaterThan(1000);
+    }
+    // The scene's own camera still sees the fog.
+    expect(find(own!, orange).count).toBe(0);
+  }, 60_000);
 });
