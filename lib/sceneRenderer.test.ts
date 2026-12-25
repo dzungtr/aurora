@@ -6,6 +6,7 @@ import {
   InvalidTimesError,
   loadBrowserUrl,
   RendererBusyError,
+  type RenderRequest,
   resolveTimes,
   SCENE_RENDER_ORIGIN,
   sceneFile,
@@ -222,5 +223,56 @@ describe("messages a scene controls", () => {
     const result = await createSceneRenderer("http://x:1", { connect })("x", SIZE);
     expect(result.status).toBe("error");
     expect(result.errors.map((e) => e.message)).toEqual(Array.from({ length: 20 }, (_, i) => `e${i}`));
+  });
+});
+
+describe("camera", () => {
+  /** A browser with an animated scene, recording what is posted to each page. */
+  function recordingBrowser() {
+    const pages: any[][] = [];
+    let send!: (message: unknown) => void;
+    const newPage = async () => {
+      const posted: any[] = [];
+      pages.push(posted);
+      return {
+        setViewport: async () => {},
+        exposeFunction: async (_name: string, fn: typeof send) => void (send = fn),
+        evaluateOnNewDocument: async () => {},
+        setRequestInterception: async () => {},
+        on: () => {},
+        goto: async () => send({ type: "ready", duration: 10 }),
+        evaluate: async (source: string) => {
+          const json = source.match(/^window\.postMessage\((.*), "\*"\)$/)?.[1];
+          if (!json) return;
+          const message = JSON.parse(json);
+          posted.push(message);
+          if (message.type !== "time") return;
+          send(message.t === 5 ? { type: "error", t: 5, message: "boom" } : { type: "drawn", t: message.t });
+        },
+        screenshot: async () => "png",
+        close: async () => {},
+      };
+    };
+    const context = { newPage, close: async () => {} };
+    const browser = { connected: true, once: () => {}, createBrowserContext: async () => context, disconnect: async () => {} };
+    return { pages, connect: (async () => browser) as any };
+  }
+
+  const posted = async (camera?: RenderRequest["camera"]) => {
+    const { pages, connect } = recordingBrowser();
+    await createSceneRenderer("http://x:1", { connect })("x", { ...SIZE, times: [0, 5, 9], camera });
+    return pages.map((messages) => messages.map(({ type, camera, t }) => (type === "camera" ? camera : t)));
+  };
+
+  it("is posted before the first time on every page, including a reload after an error", async () => {
+    const custom = { position: [1, 2, 3], target: [0, 0, 0] } as const;
+    for (const camera of ["top", custom] as RenderRequest["camera"][]) {
+      expect(await posted(camera)).toEqual([[camera, 0, 5], [camera, 9]] as any);
+    }
+  });
+
+  it("is not posted for the scene's own camera", async () => {
+    expect(await posted()).toEqual([[0, 5], [9]]);
+    expect(await posted("scene")).toEqual([[0, 5], [9]]);
   });
 });

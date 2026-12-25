@@ -102,7 +102,7 @@ All artifacts are **immutable snapshots** copied into `~/.local/share/aurora/art
 
 #### Scene rendering
 
-With `AURORA_BROWSER_URL` set, agents get `render_scene`: stills of a scene at up to six times, plus runtime errors. Each call ends within 20 seconds, one render runs at a time, and stills are not stored. Aurora hands the scene files to the browser over the debugging connection, so the browser needs no route to aurora or the internet.
+With `AURORA_BROWSER_URL` set, agents get `render_scene`: stills of a scene at up to six times, plus runtime errors. `camera` picks the scene's own view (default), a fitted `front`, `side` or `top` view, or an exact `position` and `target`. Each call ends within 20 seconds, one render runs at a time, and stills are not stored. Aurora hands the scene files to the browser over the debugging connection, so the browser needs no route to aurora or the internet.
 
 The Compose file has the browser as an optional service:
 

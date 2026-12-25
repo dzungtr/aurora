@@ -23,9 +23,16 @@ const REPORTED_ERRORS_CAP = 20;
 // A forwarded message at its largest, every character escaped, fits well inside.
 const BINDING_PAYLOAD_CAP = 16_384;
 
+type Vec3 = [number, number, number];
+
+/** "scene" is the scene's own camera; the other views are fitted to the scene by the page. */
+export type SceneCamera = "scene" | "front" | "side" | "top" | { position: Vec3; target: Vec3 };
+
 export interface RenderRequest {
   /** Seconds; left out, start, middle and near end, or 0 for a static scene */
   times?: number[];
+  /** Left out, "scene" */
+  camera?: SceneCamera;
   width: number;
   height: number;
 }
@@ -240,7 +247,7 @@ const FORWARD_MESSAGES = `(() => {
 })();`;
 
 /** A fresh scene page, loaded as far as its first `ready` or `error`. */
-async function openScene(context: BrowserContext, code: string, { width, height }: RenderRequest) {
+async function openScene(context: BrowserContext, code: string, { width, height, camera }: RenderRequest) {
   const page = await context.newPage();
   const messages = createInbox();
   await page.setViewport({ width, height, deviceScaleFactor: 1 });
@@ -268,6 +275,8 @@ async function openScene(context: BrowserContext, code: string, { width, height 
     }
     if (message.type === "error") return { page, messages, error: renderError(message) };
     if (message.type === "ready") {
+      // Ahead of any time, so that every still of this page is drawn from it.
+      if (camera && camera !== "scene") await post(page, { type: "camera", camera });
       return { page, messages, duration: message.duration ?? null };
     }
   }
@@ -314,9 +323,13 @@ async function drawStills(context: BrowserContext, code: string, request: Render
   for (const message of scene.messages.queued) if (message.type === "error") report(renderError(message, progress.t));
 }
 
+/** Sends a message to the scene page (scenePageRuntime.js). */
+const post = (page: Page, message: object) =>
+  page.evaluate(`window.postMessage(${JSON.stringify({ aurora: "scene", ...message })}, "*")`);
+
 /** Null once the canvas shows `t`, or the error that stopped it. */
 async function draw(page: Page, messages: ReturnType<typeof createInbox>, t: number): Promise<RenderError | undefined> {
-  await page.evaluate(`window.postMessage(${JSON.stringify({ aurora: "scene", type: "time", t })}, "*")`);
+  await post(page, { type: "time", t });
   for (;;) {
     const message = await messages.next();
     if (message.type === "error") return renderError(message, t);

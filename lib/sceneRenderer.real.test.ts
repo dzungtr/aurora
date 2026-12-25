@@ -6,8 +6,9 @@
  *   AURORA_TEST_BROWSER_URL=http://127.0.0.1:9333 bun test sceneRenderer.real
  */
 import { describe, it, expect } from "bun:test";
+import { inflateSync } from "node:zlib";
 import puppeteer from "puppeteer-core";
-import { connectBrowser, createSceneRenderer, InvalidTimesError } from "./sceneRenderer";
+import { connectBrowser, createSceneRenderer, InvalidTimesError, type SceneCamera } from "./sceneRenderer";
 
 const url = process.env.AURORA_TEST_BROWSER_URL;
 const SIZE = { width: 768, height: 432 };
@@ -56,6 +57,68 @@ const dimensions = (png: string) => {
   expect(bytes.subarray(1, 4).toString()).toBe("PNG");
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 };
+
+/** The pixels of an 8-bit RGB or RGBA PNG, which is what the browser's screenshots are. */
+function pixels(png: string) {
+  const bytes = Buffer.from(png, "base64");
+  const { width, height } = dimensions(png);
+  const channels = bytes[25] === 6 ? 4 : 3;
+  const data: Buffer[] = [];
+  for (let at = 8; at < bytes.length; at += bytes.readUInt32BE(at) + 12) {
+    if (bytes.toString("ascii", at + 4, at + 8) === "IDAT") data.push(bytes.subarray(at + 8, at + 8 + bytes.readUInt32BE(at)));
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * channels;
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const i = y * stride + x;
+      const a = x >= channels ? out[i - channels]! : 0;
+      const b = y > 0 ? out[i - stride]! : 0;
+      const c = x >= channels && y > 0 ? out[i - stride - channels]! : 0;
+      const paeth = () => {
+        const [pa, pb, pc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
+        return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      };
+      const predicted = filter === 1 ? a : filter === 2 ? b : filter === 3 ? (a + b) >> 1 : filter === 4 ? paeth() : 0;
+      out[i] = (raw[y * (stride + 1) + 1 + x]! + predicted) & 255;
+    }
+  }
+  return { width, height, at: (x: number, y: number) => out.subarray((y * width + x) * channels, (y * width + x) * channels + 3) };
+}
+
+/** Where the pixels of a colour are: how many, their centre, and whether any is on the edge of the picture. */
+function find(png: string, matches: (r: number, g: number, b: number) => boolean) {
+  const image = pixels(png);
+  let [count, sumX, sumY, clipped] = [0, 0, 0, false];
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      const [r, g, b] = image.at(x, y);
+      if (!matches(r!, g!, b!)) continue;
+      count++;
+      sumX += x;
+      sumY += y;
+      clipped ||= x === 0 || y === 0 || x === image.width - 1 || y === image.height - 1;
+    }
+  }
+  return { count, x: sumX / count, y: sumY / count, clipped };
+}
+
+const orange = (r: number, g: number, b: number) => r > 200 && g > 120 && g < 220 && b < 60;
+const blue = (r: number, g: number, b: number) => r < 90 && g > 100 && g < 170 && b > 200;
+
+/** A box far from the origin and off the scene's own camera, which update(t) moves. */
+const aside = (camera: string, extra = "") => `import * as THREE from 'three';
+export const duration = 10;
+export default function ({ renderer, width, height }) {
+  const scene = new THREE.Scene();
+  const camera = ${camera};
+  const box = new THREE.Mesh(new THREE.BoxGeometry(6, 2, 4), new THREE.MeshBasicMaterial({ color: 0xffaa00 }));
+  box.position.set(40, -10, 7);
+  scene.add(box);
+  return { scene, camera, update(t) { camera.position.set(t, 0, 5); }${extra} };
+}`;
 
 describe.skipIf(!url)("createSceneRenderer with a real browser", () => {
   const render = createSceneRenderer(url!);
@@ -286,5 +349,176 @@ export default async function () {
     } finally {
       outside.stop(true);
     }
+  }, 60_000);
+
+  const view = async (code: string, camera: SceneCamera | undefined, times = [0]) => {
+    const result = await render(code, { times, camera, ...SIZE });
+    expect(result.errors).toEqual([]);
+    expect(result.stills.map((s) => s.t)).toEqual(times);
+    return result.stills.map((s) => s.png);
+  };
+  const keep = async (name: string, png: string) => {
+    const dir = process.env.AURORA_TEST_STILLS_DIR;
+    if (dir) await Bun.write(`${dir}/${name}.png`, Buffer.from(png, "base64"));
+  };
+
+  it("shows the orbit from the top, with both spheres in frame on opposite sides of the sun", async () => {
+    const stills = await view(SPHERES, "top", [0, 5]);
+    const sides = [];
+    for (const [i, png] of stills.entries()) {
+      await keep(`orbit-top-${i}`, png);
+      const [sun, planet] = [find(png, orange), find(png, blue)];
+      for (const sphere of [sun, planet]) {
+        expect(sphere.count).toBeGreaterThan(200);
+        expect(sphere.clipped).toBe(false);
+      }
+      sides.push(Math.sign(planet.x - sun.x));
+    }
+    expect(sides).toEqual([1, -1]);
+  }, 60_000);
+
+  it("gives three framed views of the bloom scene, glow kept", async () => {
+    // A gentler bloom than BLOOM, so that the knot's edge can be told from its glow.
+    const gentle = BLOOM.replace("1.5, 0.6, 0.1", "0.5, 0.2, 0.1");
+    const stills = [];
+    for (const camera of ["front", "side", "top"] as const) {
+      const [png] = await view(gentle, camera);
+      await keep(`bloom-${camera}`, png!);
+      const lit = find(png!, (_, g) => g > 200);
+      expect(lit.count).toBeGreaterThan(2000);
+      expect(lit.clipped).toBe(false);
+      // The pass still runs: there is a soft edge around the knot, not just its flat colour.
+      expect(find(png!, (_, g) => g > 30 && g < 150).count).toBeGreaterThan(2000);
+      stills.push(png);
+    }
+    expect(new Set(stills).size).toBe(3);
+  }, 60_000);
+
+  it("uses a position and target as given, and the scene camera again afterwards", async () => {
+    const scene = (pose: string) => SPHERES.replace("camera.position.set(0, 2, 8);\n  camera.lookAt(0, 0, 0);", pose);
+    const before = await view(SPHERES, undefined);
+    const [custom] = await view(SPHERES, { position: [5, 4, 6], target: [1, 0, 0] });
+    const [posed] = await view(scene("camera.position.set(5, 4, 6);\n  camera.lookAt(1, 0, 0);"), undefined);
+    await keep("orbit-custom", custom!);
+    expect(custom).toBe(posed!);
+    expect(custom).not.toBe(before[0]!);
+    expect(await view(SPHERES, "scene")).toEqual(before);
+  }, 60_000);
+
+  for (const [kind, camera] of [
+    ["perspective", "new THREE.PerspectiveCamera(50, width / height, 0.1, 20)"],
+    ["orthographic", "new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 20)"],
+    ["orthographic pixel", "new THREE.OrthographicCamera(0, width, height, 0, -1, 1)"],
+  ] as const) {
+    it(`frames what the ${kind} camera cannot see, moved by update(t), with or without render()`, async () => {
+      for (const extra of ["", ", render() { renderer.render(scene, camera); }"]) {
+        for (const name of ["front", "side", "top"] as const) {
+          for (const png of await view(aside(camera, extra), name, [0, 8])) {
+            const box = find(png, orange);
+            expect(box.clipped).toBe(false);
+            expect(box.count).toBeGreaterThan(SIZE.width * SIZE.height * 0.1);
+            expect(Math.abs(box.x - SIZE.width / 2)).toBeLessThan(40);
+            expect(Math.abs(box.y - SIZE.height / 2)).toBeLessThan(40);
+          }
+        }
+      }
+    }, 60_000);
+  }
+
+  it("returns a still of an empty scene from every view", async () => {
+    for (const camera of ["front", "side", "top"] as const) {
+      const [png] = await view(updating(""), camera);
+      expect(dimensions(png!)).toEqual(SIZE);
+    }
+  }, 60_000);
+
+  /** Spheres along z, each under a green sprite label, seen by a camera that only zooms to fit. */
+  const labelled = (zs: number[], width: number, height: number) => `import * as THREE from 'three';
+export default function () {
+  const scene = new THREE.Scene();
+  for (const z of ${JSON.stringify(zs)}) {
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshBasicMaterial({ color: 0xffaa00 }));
+    ball.position.z = z;
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x00ff00 }));
+    label.position.set(0, 1.8, z);
+    label.scale.set(${width}, ${height}, 1);
+    scene.add(ball, label);
+  }
+  const camera = new THREE.OrthographicCamera(-8, 8, 4.5, -4.5, 0.1, 50);
+  camera.position.z = 20;
+  return { scene, camera };
+}`;
+  const green = (r: number, g: number, b: number) => r < 60 && g > 200 && b < 60;
+
+  for (const [name, camera, code] of [
+    ["a row of labels from the side", "side", labelled([-6, 0, 6], 4, 1)],
+    ["a wide label from the side", "side", labelled([0], 8, 1)],
+    ["a tall label from the top", "top", labelled([0], 1, 8)],
+  ] as const) {
+    it(`keeps sprites in frame: ${name}`, async () => {
+      const [png] = await view(code, camera);
+      await keep(`sprites-${name.replaceAll(" ", "-")}`, png!);
+      const label = find(png!, green);
+      expect(label.count).toBeGreaterThan(1000);
+      expect(label.clipped).toBe(false);
+    }, 60_000);
+  }
+
+  /** Small spheres in a row, each under a green label that keeps its size on screen. */
+  const constantLabels = (axis: "x" | "z", scale: number, distance: number) => `import * as THREE from 'three';
+export default function ({ width, height }) {
+  const scene = new THREE.Scene();
+  for (const at of [-6, 0, 6]) {
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.3), new THREE.MeshBasicMaterial({ color: 0xffaa00 }));
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x00ff00, sizeAttenuation: false }));
+    ball.position.${axis} = at;
+    label.position.${axis} = at;
+    label.position.y = 0.48;
+    label.scale.set(${scale}, ${scale / 4}, 1);
+    scene.add(ball, label);
+  }
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.set(0, 3, ${distance});
+  camera.lookAt(0, 0, 0);
+  return { scene, camera };
+}`;
+
+  for (const [scale, distance] of [
+    [0.3, 20],
+    [0.5, 30],
+  ] as const) {
+    it(`keeps constant-size edge labels of scale ${scale} in frame`, async () => {
+      for (const [camera, axis] of [["front", "x"], ["side", "z"], ["top", "x"]] as const) {
+        const [png] = await view(constantLabels(axis, scale, distance), camera);
+        await keep(`labels-${scale}-${camera}`, png!);
+        const labels = find(png!, green);
+        expect(labels.count).toBeGreaterThan(5000);
+        expect(labels.clipped).toBe(false);
+      }
+    }, 60_000);
+  }
+
+  it("leaves fog out of a named view only", async () => {
+    const foggy = `import * as THREE from 'three';
+export default function ({ width, height }) {
+  const scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x000000, 10, 30);
+  for (const x of [-15, 15]) {
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(3), new THREE.MeshBasicMaterial({ color: 0xffaa00 }));
+    ball.position.x = x;
+    scene.add(ball);
+  }
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.z = 25;
+  return { scene, camera };
+}`;
+    const [own] = await view(foggy, undefined);
+    for (const camera of ["front", "top"] as const) {
+      const [png] = await view(foggy, camera);
+      await keep(`fog-${camera}`, png!);
+      expect(find(png!, orange).count).toBeGreaterThan(1000);
+    }
+    // The scene's own camera still sees the fog.
+    expect(find(own!, orange).count).toBe(0);
   }, 60_000);
 });
