@@ -78,6 +78,7 @@ Aurora exposes MCP over **Streamable HTTP** at a fixed localhost URL (default `h
 | `push_markdown` | Render a markdown document in the preview |
 | `push_mermaid` | Render a mermaid diagram |
 | `push_scene` | Show a Three.js scene live, run sandboxed with no network; viewing needs Chrome or Edge 152+ (syntax and imports checked on push, not rendered) |
+| `render_scene` | Return stills of a stored scene, and its runtime errors, to the agent. Listed only when `AURORA_BROWSER_URL` is set |
 | `push_chart` | Render an ECharts chart (typed contract — `chart_type` + data, not raw options) |
 | `push_image` | Push an image artifact (path, base64, or URL — snapshotted into aurora's store) |
 | `push_video` | Push a video artifact (same snapshot semantics) |
@@ -93,10 +94,23 @@ All artifacts are **immutable snapshots** copied into `~/.local/share/aurora/art
 | --- | --- | --- |
 | `--port` | `7634` | HTTP + MCP port |
 | `AURORA_HOST` | `127.0.0.1` | Bind address (container images set `0.0.0.0`) |
+| `AURORA_BROWSER_URL` | unset | `http://` address of a headless Chromium 152+ debugging port; enables `render_scene` (see below). Read once at startup |
 | `AURORA_EMBEDDING_URL` | unset | Base URL of an OpenAI-compatible embeddings endpoint, including the version path (aurora appends `/embeddings`). Embedding is off unless this and `AURORA_EMBEDDING_MODEL` are both set |
 | `AURORA_EMBEDDING_MODEL` | unset | Embedding model name sent to that endpoint |
 | `AURORA_EMBEDDING_API_KEY` | unset | Optional; sent as a bearer token when set |
 | `AURORA_EMBEDDING_IMAGES` | off | `true` enables image embedding (see below); any other value is off. The embedding model must be multimodal |
+
+#### Scene rendering
+
+With `AURORA_BROWSER_URL` set, agents get `render_scene`: stills of a scene at up to six times, plus runtime errors. Each call ends within 20 seconds, one render runs at a time, and stills are not stored. Aurora hands the scene files to the browser over the debugging connection, so the browser needs no route to aurora or the internet.
+
+The Compose file has the browser as an optional service:
+
+```sh
+AURORA_BROWSER_URL=http://browser-proxy:9222 docker compose --profile render up -d
+```
+
+The browser runs agent-written code, and neither its debugging port nor aurora's API has **authentication**. So its only network is a private `internal` one that aurora is not on, and aurora reaches it through `browser-proxy`, which forwards to the debugging port and nothing else. Never publish that port, and give the container no secrets and no artifact volume. A browser of your own must be Chromium 152 or later, and should likewise be unable to open connections to aurora. The Compose browser image runs Chrome with `--no-sandbox`, so it relies on this network isolation; keep it in place.
 
 #### Semantic search
 

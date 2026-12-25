@@ -1,0 +1,226 @@
+import { describe, it, expect } from "bun:test";
+import {
+  BrowserUnavailableError,
+  createInbox,
+  createSceneRenderer,
+  InvalidTimesError,
+  loadBrowserUrl,
+  RendererBusyError,
+  resolveTimes,
+  SCENE_RENDER_ORIGIN,
+  sceneFile,
+} from "./sceneRenderer";
+
+const SIZE = { width: 768, height: 432 };
+
+describe("resolveTimes", () => {
+  it("defaults to start, middle and near end, or [0] for a static scene", () => {
+    expect(resolveTimes(undefined, 10)).toEqual([0, 5, 9.5]);
+    expect(resolveTimes(undefined, null)).toEqual([0]);
+  });
+
+  it("keeps the given times, rejecting any past the end of an animated scene", () => {
+    expect(resolveTimes([10, 0], 10)).toEqual([10, 0]);
+    expect(resolveTimes([99], null)).toEqual([99]);
+    expect(() => resolveTimes([0, 10.1], 10)).toThrow(InvalidTimesError);
+  });
+});
+
+describe("sceneFile", () => {
+  const at = (path: string) => sceneFile(`${SCENE_RENDER_ORIGIN}${path}`, "export default 1");
+
+  it("serves the page, its probes, Three.js and the one scene", async () => {
+    const page = (await at("/scene/page?module=/scene/modules/render"))!;
+    expect(page.headers.get("connection-allowlist")).toBe("(response-origin);webrtc=block");
+    expect(page.headers.get("content-security-policy")).toContain("sandbox allow-scripts;");
+    expect((await at("/scene/probe/redirect"))!.status).toBe(302);
+    expect((await at("/scene/lib/three.module.js"))!.headers.get("access-control-allow-origin")).toBe("*");
+    const scene = (await at("/scene/modules/render"))!;
+    expect(scene.headers.get("access-control-allow-origin")).toBe("null");
+    expect(await scene.text()).toBe("export default 1");
+  });
+
+  it("refuses everything else", async () => {
+    for (const url of [
+      "https://example.com/scene/page",
+      "http://scene.aurora.invalid/scene/page",
+      `${SCENE_RENDER_ORIGIN}/api/preview/sessions`,
+      `${SCENE_RENDER_ORIGIN}/scene/lib/nope.js`,
+      `${SCENE_RENDER_ORIGIN}/scene/modules/a/b`,
+      "file:///etc/passwd",
+    ]) {
+      expect(await sceneFile(url, "x")).toBeNull();
+    }
+  });
+});
+
+describe("loadBrowserUrl", () => {
+  it("is on only for an http:// URL", () => {
+    expect(loadBrowserUrl({ AURORA_BROWSER_URL: "http://browser:9222" })).toBe("http://browser:9222");
+    for (const value of [undefined, "", "  ", "ws://browser:9222", "https://browser:9222", "browser"]) {
+      expect(loadBrowserUrl({ AURORA_BROWSER_URL: value })).toBeUndefined();
+    }
+  });
+});
+
+/** A browser whose pages never finish loading, as with a scene stuck in a loop. */
+function stuckBrowser() {
+  const log: string[] = [];
+  const connect = async () => {
+    const context = {
+      newPage: () => new Promise(() => {}),
+      close: async () => void log.push("close"),
+    };
+    log.push("connect");
+    return {
+      connected: true,
+      once: () => {},
+      createBrowserContext: async () => context,
+      disconnect: async () => void log.push("disconnect"),
+    };
+  };
+  return { log, connect: connect as any };
+}
+
+describe("createSceneRenderer without a browser", () => {
+  it("times out, closing the browser context", async () => {
+    const { log, connect } = stuckBrowser();
+    const render = createSceneRenderer("http://x:1", { connect, limitMs: 200, cleanupMs: 50 });
+    const started = Date.now();
+    const result = await render("x", SIZE);
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(result.status).toBe("timeout");
+    expect(result.errors[0]!.message).toContain("did not finish");
+    expect(log).toEqual(["connect", "close", "disconnect"]);
+  });
+
+  it("runs one render at a time, and turns away one that would have too little time left", async () => {
+    const { log, connect } = stuckBrowser();
+    const render = createSceneRenderer("http://x:1", { connect, limitMs: 300, cleanupMs: 20 });
+    const first = render("x", SIZE);
+    const second = render("x", SIZE);
+    await expect(second).rejects.toBeInstanceOf(RendererBusyError);
+    expect(log).toEqual(["connect"]);
+    await first;
+    await render("x", SIZE);
+    expect(log).toEqual(["connect", "close", "disconnect", "connect", "close", "disconnect"]);
+  });
+
+  it("stays inside the limit when closing the context never finishes", async () => {
+    const context = { newPage: () => new Promise(() => {}), close: () => new Promise(() => {}) };
+    const browser = { connected: true, once: () => {}, createBrowserContext: async () => context, disconnect: async () => {} };
+    const render = createSceneRenderer("http://x:1", { connect: async () => browser as any, limitMs: 400, cleanupMs: 100 });
+    const started = Date.now();
+    await render("x", SIZE);
+    expect(Date.now() - started).toBeLessThan(395);
+  });
+
+  it("says at once when the connection is lost during a render", async () => {
+    let lose!: () => void;
+    const browser = {
+      connected: true,
+      once: (_: string, fn: () => void) => (lose = fn),
+      createBrowserContext: async () => ({
+        newPage: () => {
+          browser.connected = false;
+          lose();
+          return new Promise(() => {});
+        },
+        close: async () => {},
+      }),
+      disconnect: async () => {},
+    };
+    const render = createSceneRenderer("http://x:1", { connect: async () => browser as any, limitMs: 5000 });
+    await expect(render("x", SIZE)).rejects.toThrow("connection to the rendering browser was lost");
+  }, 2000);
+
+  it.each([
+    ["message", "data: URL"],
+    ["total", "in total"],
+  ] as const)("names the cause when the %s limit drops the connection", async (limit, cause) => {
+    let lose!: () => void;
+    let drop!: (limit: "message" | "total") => void;
+    const browser = {
+      connected: true,
+      once: (_: string, fn: () => void) => (lose = fn),
+      createBrowserContext: async () => ({
+        newPage: () => {
+          browser.connected = false;
+          drop(limit);
+          lose();
+          return new Promise(() => {});
+        },
+        close: async () => {},
+      }),
+      disconnect: async () => {},
+    };
+    const connect = async (_: string, onDrop?: typeof drop) => ((drop = onDrop!), browser as any);
+    const failure = createSceneRenderer("http://x:1", { connect, limitMs: 5000 })("x", SIZE);
+    await expect(failure).rejects.toThrow(cause);
+    await expect(failure).rejects.toThrow("CanvasTexture or a blob: URL");
+  }, 2000);
+
+  it("reports a browser it cannot reach, not a scene error", async () => {
+    const closed = Bun.serve({ port: 0, fetch: () => new Response() });
+    const port = closed.port;
+    closed.stop(true);
+    const render = createSceneRenderer(`http://localhost:${port}`);
+    await expect(render("x", SIZE)).rejects.toBeInstanceOf(BrowserUnavailableError);
+  });
+
+  it("reports a browser that never answers as unreachable", async () => {
+    const render = createSceneRenderer("http://x:1", { connect: () => new Promise(() => {}), connectMs: 20 });
+    await expect(render("x", SIZE)).rejects.toBeInstanceOf(BrowserUnavailableError);
+  });
+});
+
+/** A browser whose scene posts whatever `flood` sends after it has drawn. */
+function floodingBrowser(flood: (send: (message: unknown) => void) => void) {
+  let send!: (message: unknown) => void;
+  const page = {
+    setViewport: async () => {},
+    exposeFunction: async (_name: string, fn: typeof send) => void (send = fn),
+    evaluateOnNewDocument: async () => {},
+    setRequestInterception: async () => {},
+    on: () => {},
+    goto: async () => send({ type: "ready", duration: null }),
+    evaluate: async (source: string) => {
+      if (!source.includes("postMessage")) return;
+      send({ type: "drawn", t: 0 });
+      flood(send);
+    },
+    screenshot: async () => "png",
+    close: async () => {},
+  };
+  const context = { newPage: async () => page, close: async () => {} };
+  const browser = { connected: true, once: () => {}, createBrowserContext: async () => context, disconnect: async () => {} };
+  return (async () => browser) as any;
+}
+
+describe("messages a scene controls", () => {
+  it("queues a bounded number, keeping only known fields at a bounded size", () => {
+    const inbox = createInbox();
+    inbox.push({ type: "junk" });
+    inbox.push(null);
+    inbox.push({ type: "error", message: "x".repeat(1_000_000), t: "soon", extra: "y".repeat(1_000_000) });
+    expect(inbox.queued).toEqual([{ type: "error", message: "x".repeat(2000) }]);
+    for (let i = 0; i < 100_000; i++) inbox.push({ type: "error", message: `e${i}` });
+    expect(inbox.queued).toHaveLength(100);
+  });
+
+  it("copes with fields of the wrong kind", () => {
+    const inbox = createInbox();
+    inbox.push({ type: "error", message: { toString: "not a function" }, t: NaN });
+    inbox.push({ type: "ready", duration: Infinity });
+    expect(inbox.queued).toEqual([{ type: "error", message: "Unknown error" }, { type: "ready" }]);
+  });
+
+  it("reports at most 20 distinct errors", async () => {
+    const connect = floodingBrowser((send) => {
+      for (let i = 0; i < 50_000; i++) send({ type: "error", t: 0, message: `e${Math.floor(i / 2)}` });
+    });
+    const result = await createSceneRenderer("http://x:1", { connect })("x", SIZE);
+    expect(result.status).toBe("error");
+    expect(result.errors.map((e) => e.message)).toEqual(Array.from({ length: 20 }, (_, i) => `e${i}`));
+  });
+});

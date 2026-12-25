@@ -21,7 +21,6 @@ export const SCENE_PAGE_CSP =
  */
 export const SCENE_CONNECTION_ALLOWLIST = "(response-origin);webrtc=block";
 
-/** `token` is what the module request must carry when aurora serves the module (sceneAccess.ts). */
 export const SCENE_PAGE_HEADERS: Record<string, string> = {
   "content-type": "text/html; charset=utf-8",
   "content-security-policy": SCENE_PAGE_CSP,
@@ -47,6 +46,7 @@ export const SCENE_REFUSAL_HTML = `<!doctype html>
 <script>window.parent.postMessage({ aurora: "scene", type: "unsupported" }, "*");</script>
 `;
 
+/** `token` is what the module request must carry when aurora serves the module (sceneAccess.ts). */
 export function scenePageHtml(token?: string): string {
   const meta = token === undefined ? "" : `<meta name="aurora-scene-token" content="${token}">\n`;
   return `<!doctype html>
