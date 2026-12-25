@@ -110,7 +110,7 @@ The Compose file has the browser as an optional service:
 AURORA_BROWSER_URL=http://browser-proxy:9222 docker compose --profile render up -d
 ```
 
-The browser runs agent-written code, and neither its debugging port nor aurora's API has **authentication**. So its only network is a private `internal` one that aurora is not on, and aurora reaches it through `browser-proxy`, which forwards to the debugging port and nothing else. Never publish that port, and give the container no secrets and no artifact volume. A browser of your own must be Chromium 152 or later, and should likewise be unable to open connections to aurora.
+The browser runs agent-written code, and neither its debugging port nor aurora's API has **authentication**. So its only network is a private `internal` one that aurora is not on, and aurora reaches it through `browser-proxy`, which forwards to the debugging port and nothing else. Never publish that port, and give the container no secrets and no artifact volume. A browser of your own must be Chromium 152 or later, and should likewise be unable to open connections to aurora. The Compose browser image runs Chrome with `--no-sandbox`, so it relies on this network isolation; keep it in place.
 
 #### Semantic search
 

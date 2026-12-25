@@ -72,7 +72,12 @@ function stuckBrowser() {
       close: async () => void log.push("close"),
     };
     log.push("connect");
-    return { connected: true, createBrowserContext: async () => context, disconnect: async () => void log.push("disconnect") };
+    return {
+      connected: true,
+      once: () => {},
+      createBrowserContext: async () => context,
+      disconnect: async () => void log.push("disconnect"),
+    };
   };
   return { log, connect: connect as any };
 }
@@ -100,6 +105,34 @@ describe("createSceneRenderer without a browser", () => {
     await render("x", SIZE);
     expect(log).toEqual(["connect", "close", "disconnect", "connect", "close", "disconnect"]);
   });
+
+  it("stays inside the limit when closing the context never finishes", async () => {
+    const context = { newPage: () => new Promise(() => {}), close: () => new Promise(() => {}) };
+    const browser = { connected: true, once: () => {}, createBrowserContext: async () => context, disconnect: async () => {} };
+    const render = createSceneRenderer("http://x:1", { connect: async () => browser as any, limitMs: 400, cleanupMs: 100 });
+    const started = Date.now();
+    await render("x", SIZE);
+    expect(Date.now() - started).toBeLessThan(395);
+  });
+
+  it("says at once when the connection is lost during a render", async () => {
+    let lose!: () => void;
+    const browser = {
+      connected: true,
+      once: (_: string, fn: () => void) => (lose = fn),
+      createBrowserContext: async () => ({
+        newPage: () => {
+          browser.connected = false;
+          lose();
+          return new Promise(() => {});
+        },
+        close: async () => {},
+      }),
+      disconnect: async () => {},
+    };
+    const render = createSceneRenderer("http://x:1", { connect: async () => browser as any, limitMs: 5000 });
+    await expect(render("x", SIZE)).rejects.toThrow("connection to the rendering browser was lost");
+  }, 2000);
 
   it("reports a browser it cannot reach, not a scene error", async () => {
     const closed = Bun.serve({ port: 0, fetch: () => new Response() });
@@ -134,7 +167,8 @@ function floodingBrowser(flood: (send: (message: unknown) => void) => void) {
     close: async () => {},
   };
   const context = { newPage: async () => page, close: async () => {} };
-  return (async () => ({ connected: true, createBrowserContext: async () => context, disconnect: async () => {} })) as any;
+  const browser = { connected: true, once: () => {}, createBrowserContext: async () => context, disconnect: async () => {} };
+  return (async () => browser) as any;
 }
 
 describe("messages a scene controls", () => {

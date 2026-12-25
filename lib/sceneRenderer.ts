@@ -7,6 +7,7 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
+import { openCdpTransport } from "./cdpTransport";
 import { SCENE_LIB_PREFIX, SCENE_MODULE_PREFIX, SCENE_PAGE_PATH, scenePagePath } from "./routePaths";
 import { SCENE_MIN_CHROMIUM } from "./sceneBrowser";
 import { SCENE_PAGE_HEADERS, scenePageHtml, sceneProbeResponse } from "./scenePage";
@@ -19,6 +20,8 @@ export const SCENE_RENDER_MAX_SIZE = 1280;
 const ERROR_MESSAGE_CAP = 2000;
 const QUEUE_CAP = 100;
 const REPORTED_ERRORS_CAP = 20;
+// A forwarded message at its largest, every character escaped, fits well inside.
+const BINDING_PAYLOAD_CAP = 16_384;
 
 export interface RenderRequest {
   /** Seconds; left out, start, middle and near end, or 0 for a static scene */
@@ -46,6 +49,12 @@ export type SceneRenderer = (code: string, request: RenderRequest) => Promise<Re
 export class BrowserUnavailableError extends Error {}
 export class RendererBusyError extends Error {}
 export class InvalidTimesError extends Error {}
+
+const connectionLost = () =>
+  new BrowserUnavailableError(
+    "The connection to the rendering browser was lost during the render, so nothing was returned. A scene that " +
+      "logs or posts very large messages can cause this; otherwise ask the human to check the browser service."
+  );
 
 const unreachable = () =>
   new BrowserUnavailableError(
@@ -95,7 +104,7 @@ export async function sceneFile(url: string, code: string): Promise<Response | n
 }
 
 /** Chrome refuses a debugging request addressed to a hostname, so it is resolved on every connection. */
-async function connectBrowser(browserUrl: string): Promise<Browser> {
+export async function connectBrowser(browserUrl: string): Promise<Browser> {
   const url = new URL(browserUrl);
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (!isIP(host)) {
@@ -103,7 +112,37 @@ async function connectBrowser(browserUrl: string): Promise<Browser> {
     url.hostname = family === 6 ? `[${address}]` : address;
   }
   const { default: puppeteer } = await import("puppeteer-core");
-  return puppeteer.connect({ browserURL: url.origin, defaultViewport: null, protocolTimeout: SCENE_RENDER_LIMIT_MS });
+  const version = await fetch(`${url.origin}/json/version`, { signal: AbortSignal.timeout(SCENE_RENDER_LIMIT_MS) });
+  const { webSocketDebuggerUrl } = (await version.json()) as { webSocketDebuggerUrl: string };
+  const transport = await openCdpTransport(webSocketDebuggerUrl);
+  try {
+    const browser = await puppeteer.connect({
+      transport,
+      defaultViewport: null,
+      protocolTimeout: SCENE_RENDER_LIMIT_MS,
+    });
+    await disposeContextsOnDetach(browser);
+    return browser;
+  } catch (err) {
+    transport.close();
+    throw err;
+  }
+}
+
+/**
+ * Has the browser dispose of this connection's contexts however it ends: a
+ * disconnect, a dropped connection or a stopped process. puppeteer has no
+ * option for it, so it is added to the command.
+ */
+async function disposeContextsOnDetach(browser: Browser) {
+  const connection = (await browser.target().createCDPSession()).connection()!;
+  const send = connection.send.bind(connection);
+  connection.send = ((method, params, options) =>
+    send(
+      method,
+      method === "Target.createBrowserContext" ? { ...(params as object), disposeOnDetach: true } : params,
+      options
+    )) as typeof connection.send;
 }
 
 const TIMED_OUT = Symbol("timed out");
@@ -164,9 +203,27 @@ export function createInbox() {
   };
 }
 
-const FORWARD_MESSAGES = `window.addEventListener("message", (event) => {
-  if (window === window.top && event.source === window && event.data?.aurora === "scene") auroraSceneMessage(event.data);
-});`;
+/**
+ * Runs in the page before any scene code: sends the page's messages here, cut
+ * to size, and drops console output and oversized direct calls. Some things still
+ * reach the browser's debugger in full, so the transport has the hard limit.
+ */
+const FORWARD_MESSAGES = `(() => {
+  for (const name of Object.keys(console)) console[name] = () => {};
+  const binding = window.puppeteer_auroraSceneMessage;
+  if (binding) {
+    window.puppeteer_auroraSceneMessage = (payload) => {
+      if (typeof payload === "string" && payload.length <= ${BINDING_PAYLOAD_CAP}) binding(payload);
+    };
+  }
+  const text = (value) => (typeof value === "string" ? value.slice(0, ${ERROR_MESSAGE_CAP}) : undefined);
+  window.addEventListener("message", (event) => {
+    if (window !== window.top || event.source !== window || event.data?.aurora !== "scene") return;
+    const { type, t, duration, message } = event.data;
+    const number = (value) => (typeof value === "number" ? value : undefined);
+    auroraSceneMessage({ type: text(type), t: number(t), duration: number(duration), message: text(message) });
+  });
+})();`;
 
 /** A fresh scene page, loaded as far as its first `ready` or `error`. */
 async function openScene(context: BrowserContext, code: string, { width, height }: RenderRequest) {
@@ -267,21 +324,30 @@ export function createSceneRenderer(browserUrl: string, options: SceneRendererOp
   async function render(code: string, request: RenderRequest, deadline: number): Promise<RenderResult> {
     const opening = (async () => {
       const browser = await connect(browserUrl);
-      return { browser, context: await browser.createBrowserContext() };
+      try {
+        return { browser, context: await browser.createBrowserContext() };
+      } catch (err) {
+        await browser.disconnect().catch(() => {});
+        throw err;
+      }
     })();
     const opened = await within(opening, Math.min(connectMs, deadline - Date.now())).catch((err) => {
       console.error("render_scene: cannot connect to the browser:", err);
       throw unreachable();
     });
     if (opened === TIMED_OUT) {
-      // Disconnecting disposes a context made after we stopped waiting.
+      // Disconnecting disposes of a context made after we stopped waiting.
       void opening.then(({ browser }) => browser.disconnect()).catch(() => {});
       throw unreachable();
     }
     const { browser, context } = opened;
     const progress: Progress = { stills: [], errors: [] };
+    // A page waiting for a message would otherwise wait out the whole limit.
+    const lost = new Promise<never>((_, reject) => browser.once("disconnected", () => reject(connectionLost())));
+    lost.catch(() => {});
     try {
-      const done = await within(drawStills(context, code, request, progress), deadline - Date.now());
+      const drawing = drawStills(context, code, request, progress);
+      const done = await within(Promise.race([drawing, lost]), deadline - Date.now());
       const errors = [...progress.errors];
       if (done === TIMED_OUT) {
         errors.push({
@@ -296,7 +362,7 @@ export function createSceneRenderer(browserUrl: string, options: SceneRendererOp
     } catch (err) {
       if (err instanceof InvalidTimesError || err instanceof BrowserUnavailableError) throw err;
       console.error("render_scene failed:", err);
-      if (!browser.connected) throw unreachable();
+      if (!browser.connected) throw connectionLost();
       throw new BrowserUnavailableError(
         `The rendering browser failed: ${err instanceof Error ? err.message : String(err)}`
       );
@@ -308,7 +374,8 @@ export function createSceneRenderer(browserUrl: string, options: SceneRendererOp
 
   let queue: Promise<unknown> = Promise.resolve();
   return async (code, request) => {
-    const deadline = Date.now() + limitMs - cleanupMs;
+    // The margin covers what runs outside the timers, so a call ends within the limit.
+    const deadline = Date.now() + limitMs - cleanupMs - limitMs / 20;
     const turn = queue;
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));

@@ -6,7 +6,8 @@
  *   AURORA_TEST_BROWSER_URL=http://127.0.0.1:9333 bun test sceneRenderer.real
  */
 import { describe, it, expect } from "bun:test";
-import { createSceneRenderer, InvalidTimesError } from "./sceneRenderer";
+import puppeteer from "puppeteer-core";
+import { connectBrowser, createSceneRenderer, InvalidTimesError } from "./sceneRenderer";
 
 const url = process.env.AURORA_TEST_BROWSER_URL;
 const SIZE = { width: 768, height: 432 };
@@ -134,6 +135,81 @@ describe.skipIf(!url)("createSceneRenderer with a real browser", () => {
     expect(result.errors.length).toBeGreaterThan(0);
     expect(result.errors.length).toBeLessThanOrEqual(20);
     for (const { message } of result.errors) expect(message.length).toBeLessThanOrEqual(2000);
+  }, 60_000);
+
+  /** Browser contexts other than the default one. */
+  const openContexts = async () => {
+    const browser = await puppeteer.connect({ browserURL: url! });
+    const session = await browser.target().createCDPSession();
+    const { browserContextIds } = await session.send("Target.getBrowserContexts");
+    await browser.disconnect();
+    return browserContextIds.length;
+  };
+
+  it("leaves no context behind when the connection closes, or the context arrives late", async () => {
+    const before = await openContexts();
+    const browser = await connectBrowser(url!);
+    await browser.createBrowserContext();
+    expect(await openContexts()).toBe(before + 1);
+    await browser.disconnect();
+    await Bun.sleep(500);
+    expect(await openContexts()).toBe(before);
+
+    const late = createSceneRenderer(url!, {
+      connectMs: 100,
+      connect: async (at) => {
+        await Bun.sleep(300);
+        return connectBrowser(at);
+      },
+    });
+    await expect(late(SPHERES, SIZE)).rejects.toThrow("unreachable");
+    await Bun.sleep(1500);
+    expect(await openContexts()).toBe(before);
+  }, 60_000);
+
+  it("fits the least compressible still at the largest size", async () => {
+    const result = await timed(
+      `import * as THREE from 'three';
+export default function () {
+  const data = new Uint8Array(1280 * 1280 * 4);
+  for (let i = 0; i < data.length; i++) data[i] = (i & 3) === 3 ? 255 : (Math.random() * 256) | 0;
+  const map = new THREE.DataTexture(data, 1280, 1280);
+  map.needsUpdate = true;
+  const scene = new THREE.Scene();
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial({ map })));
+  return { scene, camera: new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1) };
+}`,
+      [0],
+      { width: 1280, height: 1280 }
+    );
+    expect(result.status).toBe("ok");
+    console.log(`noise still: ${result.stills[0]!.png.length} base64 characters`);
+    expect(result.stills[0]!.png.length).toBeGreaterThan(5_000_000);
+  }, 60_000);
+
+  it("drops oversized messages and console output in the page", async () => {
+    const result = await timed(
+      updating(`const big = 'x'.repeat(20e6);
+        console.log(big);
+        auroraSceneMessage({ type: 'error', message: big });
+        puppeteer_auroraSceneMessage(big);
+        window.postMessage({ aurora: 'scene', type: 'error', message: big }, '*');`),
+      [0]
+    );
+    expect(result.status).toBe("error");
+    expect(result.errors).toEqual([{ t: 0, message: "x".repeat(2000) }]);
+  }, 60_000);
+
+  it("drops the connection on a message that gets past the page, leaving nothing behind", async () => {
+    const before = await openContexts();
+    // Chrome reports an uncaught error to the debugger in full, whatever the page does.
+    const code = `setTimeout(() => { throw new Error('x'.repeat(20e6)); });
+await new Promise(() => {});
+export default function () {}`;
+    await expect(render(code, { times: [0], ...SIZE })).rejects.toThrow("connection to the rendering browser was lost");
+    await Bun.sleep(1500);
+    expect(await openContexts()).toBe(before);
+    expect((await timed(SPHERES, [0])).status).toBe("ok");
   }, 60_000);
 
   it("gives a scene no network beyond its own files", async () => {
