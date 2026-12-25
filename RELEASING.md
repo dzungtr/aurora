@@ -1,7 +1,7 @@
 # Releasing
 
 ## Method
-CI: GitHub Actions (`.github/workflows/release.yml`). No release tooling. Merging a version bump to `main` publishes it.
+CI: GitHub Actions (`.github/workflows/release.yml`). No release tooling. Pushing a `vX.Y.Z` tag publishes it; merges to `main` start nothing.
 
 ## Components
 | Name | Path | Files carrying the version | Changelog | Tag format |
@@ -19,7 +19,8 @@ Versions up to and including 0.12.0 were published by hand before this method an
 3. `git push -u origin chore/release-X.Y.Z`
 4. `gh pr create --title "chore(release): bump version to X.Y.Z" --body "Release X.Y.Z"`
 5. `gh pr checks --watch`, then `gh pr merge --squash --delete-branch`
-6. CI, on the push to `main`: typechecks and tests, builds and pushes the `linux/amd64` and `linux/arm64` image as `X.Y.Z` and `latest`, then creates tag `vX.Y.Z` and the GitHub Release. Watch with `gh run watch`.
+6. Tag the bump's merge commit: `git fetch origin && git tag vX.Y.Z <merge-commit-sha> && git push origin vX.Y.Z`
+7. CI, on the tag push: typechecks and tests, checks the tag matches `package.json` and is on `main`, builds and pushes the `linux/amd64` and `linux/arm64` image as `X.Y.Z` and `latest`, then creates the GitHub Release. Watch with `gh run watch`.
 
 If the publish job fails: `gh run rerun <run-id> --failed`.
 
