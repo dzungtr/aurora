@@ -105,11 +105,11 @@ describe("AURORA_BROWSER_URL", () => {
 });
 
 describe("render_scene", () => {
-  it("is listed, without a camera input, and push_scene names it as the next step", async () => {
+  it("is listed with its inputs, and push_scene names it as the next step", async () => {
     const listed = await tools(on.base);
     const render = listed.find((t) => t.name === "render_scene")!;
     expect(Object.keys(render.inputSchema.properties!).sort()).toEqual(
-      ["artifact_id", "height", "session_id", "times", "width"]
+      ["artifact_id", "camera", "height", "session_id", "times", "width"]
     );
     expect(listed.find((t) => t.name === "push_scene")!.description).toContain("render_scene");
     const { text } = await call("push_scene", { session_id: "n", title: "s", code: SCENE });
@@ -133,6 +133,34 @@ describe("render_scene", () => {
       { type: "image", data: PNG, mimeType: "image/png" },
     ]);
     expect(stored(on.artifactsDir)).toEqual(before);
+  });
+
+  it("passes a named view or an exact position and target to the renderer", async () => {
+    const ref = await pushed();
+    outcome = { status: "ok", errors: [], stills: [] };
+    const cameras = ["scene", "front", "side", "top", { position: [1, 2.5, -3], target: [0, 1, 0] }];
+    seen = [];
+    for (const camera of cameras) expect((await call("render_scene", { ...ref, camera })).res.isError).toBeFalsy();
+    expect(seen.map((s) => s.request.camera)).toEqual(cameras as any);
+  });
+
+  it("rejects a camera that is not a view or a position and target, without rendering", async () => {
+    const ref = await pushed();
+    seen = [];
+    for (const camera of [
+      "back",
+      {},
+      { position: [1, 2, 3] },
+      { target: [0, 0, 0] },
+      { position: [1, 2], target: [0, 0, 0] },
+      { position: [1, 2, 3, 4], target: [0, 0, 0] },
+      { position: [1, 2, "3"], target: [0, 0, 0] },
+      { position: [1, 2, 3], target: [0, 0, 0], fov: 20 },
+      { position: [1, 2, 3], target: [1, 2, 3] },
+    ]) {
+      expect((await call("render_scene", { ...ref, camera })).res.isError).toBe(true);
+    }
+    expect(seen).toEqual([]);
   });
 
   it("returns the stills that succeeded along with every error and its time", async () => {
