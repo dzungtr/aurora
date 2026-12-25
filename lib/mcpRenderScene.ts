@@ -12,7 +12,7 @@ import {
 
 const RENDER_SCENE_DESCRIPTION = `Render a stored scene in a headless browser and return a still (PNG) for each time, plus runtime errors with the time they happened. Use it after push_scene: look at the stills, fix the code, push the same artifact_id and render again. Stills are not stored.
 
-camera looks at the scene from elsewhere, to find what the scene's own camera hides; the stored scene is not changed. front looks along -Z, side along -X and top along -Y (with -Z at the top of the picture), each fitted to everything visible at that time, so a sky dome or a large ground plane makes the rest small. A { position, target } is in world coordinates and used as given, within the scene camera's near and far planes. A custom render() must draw with the returned camera.
+camera looks at the scene from elsewhere, to find what the scene's own camera hides; the stored scene is not changed. front looks along -Z, side along -X and top along -Y (with -Z at the top of the picture), each fitted to everything visible at that time, so a sky dome or a large ground plane makes the rest small; these three are drawn without the scene's fog. A { position, target } is in world coordinates and used as given, within the scene camera's near and far planes. A custom render() must draw with the returned camera.
 
 The status is ok, error (some times may still have stills) or timeout: a call ends within ${SCENE_RENDER_LIMIT_MS / 1000} seconds. The browser draws with software WebGL, so it is slower than the human's.`;
 

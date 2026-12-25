@@ -344,6 +344,57 @@ describe("scene page named views", () => {
     }
   });
 
+  /** Balls in a row along x or z, each under a sprite that keeps its size on screen. */
+  const constantLabels = (axis: "x" | "z", width: number, height: number) => {
+    const scene = new THREE.Scene();
+    const anchors = [-6, 0, 6].map((at) => {
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.3));
+      const label = new THREE.Sprite(new THREE.SpriteMaterial({ sizeAttenuation: false }));
+      ball.position[axis] = at;
+      label.position[axis] = at;
+      label.position.y = 0.48;
+      label.scale.set(width, height, 1);
+      scene.add(ball, label);
+      return label.position;
+    });
+    return { scene, anchors };
+  };
+
+  for (const [width, height] of [
+    [0.3, 0.075],
+    [0.5, 0.125],
+  ] as const) {
+    it(`reserves room for sprites of a constant size, ${width} wide, at the edges`, async () => {
+      for (const [name, axis] of [["front", "x"], ["side", "z"], ["top", "x"]] as const) {
+        const { scene, anchors } = constantLabels(axis, width, height);
+        const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 100);
+        camera.position.set(0, 3, 20);
+        const page = await run(() => ({ camera, scene }));
+        await page.post({ type: "camera", camera: name });
+        await page.post({ type: "time", t: 0 });
+        // Such a sprite covers its scale times the projection scale of the picture, at any distance.
+        const [sx, sy] = [camera.projectionMatrix.elements[0]!, camera.projectionMatrix.elements[5]!];
+        const corners = anchors.flatMap((anchor) => {
+          const at = anchor.clone().applyMatrix4(page.drawn.at(-1)!.viewProjection);
+          return [-1, 1].flatMap((x) =>
+            [-1, 1].map((y) => new THREE.Vector3(at.x + (x * width * sx) / 2, at.y + (y * height * sy) / 2, at.z))
+          );
+        });
+        expectFramed(corners);
+      }
+    });
+  }
+
+  it("does not let a constant-size sprite wider than the picture shrink the scene to nothing", async () => {
+    const { scene, anchors } = constantLabels("x", 40, 10);
+    const page = await run(() => ({ camera: new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 100), scene }));
+    await page.post({ type: "camera", camera: "front" });
+    await page.post({ type: "time", t: 0 });
+    const at = anchors[2]!.clone().applyMatrix4(page.drawn.at(-1)!.viewProjection);
+    expect(at.x).toBeGreaterThan(0.3);
+    expect(at.x).toBeLessThanOrEqual(1);
+  });
+
   it("draws named views without fog, and leaves the scene's fog as it was", async () => {
     for (const fog of [new THREE.Fog(0, 10, 30), new THREE.FogExp2(0, 0.1)]) {
       const scene = new THREE.Scene().add(new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2)));

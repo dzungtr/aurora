@@ -464,6 +464,40 @@ export default function () {
     }, 60_000);
   }
 
+  /** Small spheres in a row, each under a green label that keeps its size on screen. */
+  const constantLabels = (axis: "x" | "z", scale: number, distance: number) => `import * as THREE from 'three';
+export default function ({ width, height }) {
+  const scene = new THREE.Scene();
+  for (const at of [-6, 0, 6]) {
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.3), new THREE.MeshBasicMaterial({ color: 0xffaa00 }));
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0x00ff00, sizeAttenuation: false }));
+    ball.position.${axis} = at;
+    label.position.${axis} = at;
+    label.position.y = 0.48;
+    label.scale.set(${scale}, ${scale / 4}, 1);
+    scene.add(ball, label);
+  }
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.set(0, 3, ${distance});
+  camera.lookAt(0, 0, 0);
+  return { scene, camera };
+}`;
+
+  for (const [scale, distance] of [
+    [0.3, 20],
+    [0.5, 30],
+  ] as const) {
+    it(`keeps constant-size edge labels of scale ${scale} in frame`, async () => {
+      for (const [camera, axis] of [["front", "x"], ["side", "z"], ["top", "x"]] as const) {
+        const [png] = await view(constantLabels(axis, scale, distance), camera);
+        await keep(`labels-${scale}-${camera}`, png!);
+        const labels = find(png!, green);
+        expect(labels.count).toBeGreaterThan(5000);
+        expect(labels.clipped).toBe(false);
+      }
+    }, 60_000);
+  }
+
   it("leaves fog out of a named view only", async () => {
     const foggy = `import * as THREE from 'three';
 export default function ({ width, height }) {
