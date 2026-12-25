@@ -131,3 +131,203 @@ describe("SceneViewer", () => {
     expect(host.textContent).not.toContain("boom");
   });
 });
+
+const button = (name: string) =>
+  Array.from(host.querySelectorAll("button")).find((b) => b.textContent === name) as HTMLButtonElement | undefined;
+const slider = () => host.querySelector('input[type="range"]') as HTMLInputElement | null;
+const orbit = () => host.querySelector(".aur-scene__orbit") as HTMLElement;
+const sent = (type: string) => (posted as { type: string }[]).filter((m) => m.type === type) as any[];
+const view = { position: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], screenUp: [0, 1, 0], zoom: 1, orthographic: false };
+
+async function click(name: string) {
+  await act(async () => button(name)!.click());
+}
+
+async function emit(target: Element, type: string, init: object) {
+  const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
+  Object.assign(event, init);
+  await act(async () => void target.dispatchEvent(event as unknown as Event));
+  return event as unknown as Event;
+}
+
+// Invoked through React's props, as SearchBox.test.tsx explains.
+async function scrub(t: number) {
+  const input = slider()!;
+  const key = Object.keys(input).find((k) => k.startsWith("__reactProps$"))!;
+  const props = (input as unknown as Record<string, { onChange(e: unknown): void }>)[key]!;
+  await act(async () => props.onChange({ target: { value: String(t) } }));
+}
+
+async function drag(dx: number, dy: number) {
+  await emit(orbit(), "pointerdown", { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+  await emit(orbit(), "pointermove", { buttons: 1, pointerId: 1, clientX: 100 + dx, clientY: 100 + dy });
+  await emit(orbit(), "pointerup", { pointerId: 1 });
+}
+
+async function animated(duration = 10) {
+  await mount();
+  await fromPage({ type: "ready", duration });
+  await tick(0);
+  await fromPage({ type: "drawn", t: 0, view });
+}
+
+async function still() {
+  await mount();
+  await fromPage({ type: "ready", duration: null });
+  await fromPage({ type: "drawn", t: 0, view });
+}
+
+describe("SceneViewer timeline", () => {
+  test("a static scene has none", async () => {
+    await still();
+    expect(slider()).toBeNull();
+    expect(button("Play")).toBeUndefined();
+    expect(button("Pause")).toBeUndefined();
+    expect(button("Replay")).toBeUndefined();
+  });
+
+  test("an animated scene has one, following playback", async () => {
+    await animated();
+    expect(slider()!.max).toBe("10");
+    expect(button("Pause")).toBeDefined();
+    await tick(2500);
+    expect(slider()!.value).toBe("2.5");
+    expect(host.textContent).toContain("2.50 / 10.00 s");
+  });
+
+  test("pause stops the clock and play resumes from the same time", async () => {
+    await animated();
+    await tick(1000);
+    await fromPage({ type: "drawn", t: 1, view });
+    await click("Pause");
+    await tick(5000);
+    expect(sent("time").map((m) => m.t)).toEqual([0, 1]);
+    await click("Play");
+    await tick(9000);
+    await tick(9500);
+    expect(sent("time").map((m) => m.t)).toEqual([0, 1, 1]);
+  });
+
+  test("scrubbing pauses and shows the chosen time, in any order", async () => {
+    await animated();
+    for (const t of [7, 2, 7]) await scrub(t);
+    await tick(100);
+    expect(sent("time").map((m) => m.t)).toEqual([0, 7, 2, 7]);
+    expect(button("Play")).toBeDefined();
+  });
+
+  test("replay restarts from zero and plays", async () => {
+    await animated();
+    await scrub(7);
+    await click("Replay");
+    expect(sent("time").at(-1).t).toBe(0);
+    await fromPage({ type: "drawn", t: 0, view });
+    await tick(100);
+    await fromPage({ type: "drawn", t: 0, view });
+    await tick(600);
+    expect(sent("time").at(-1).t).toBe(0.5);
+    expect(button("Pause")).toBeDefined();
+  });
+
+  test("goes away when the scene fails", async () => {
+    await animated();
+    await fromPage({ type: "error", message: "boom" });
+    expect(slider()).toBeNull();
+    expect(orbit()).toBeNull();
+  });
+});
+
+describe("SceneViewer camera", () => {
+  test("Reset view appears only once the viewer takes the camera, and returns it to the scene", async () => {
+    await still();
+    expect(button("Reset view")).toBeUndefined();
+    await emit(orbit(), "pointerdown", { button: 0, pointerId: 1, clientX: 100, clientY: 100 });
+    await emit(orbit(), "pointerup", { pointerId: 1 });
+    expect(button("Reset view")).toBeUndefined();
+    expect(sent("camera")).toEqual([]);
+
+    await drag(50, 0);
+    const camera = sent("camera").at(-1).camera;
+    expect(camera.target).toEqual([0, 0, 0]);
+    expect(camera.position[0]).toBeLessThan(0);
+    expect(Math.hypot(...(camera.position as [number, number, number]))).toBeCloseTo(10);
+    expect(camera.zoom).toBeUndefined();
+
+    await click("Reset view");
+    expect(sent("camera").at(-1).camera).toBeNull();
+    expect(button("Reset view")).toBeUndefined();
+  });
+
+  test("dragging does not stop the animation, and the viewer keeps their camera as the scene moves its own", async () => {
+    await animated();
+    await drag(50, 0);
+    const mine = sent("camera").at(-1).camera.position;
+    await tick(1000);
+    expect(sent("time").at(-1).t).toBe(1);
+    await fromPage({ type: "drawn", t: 1, view: { ...view, position: [10, 0, 0] } });
+    await drag(0, 0.001);
+    sent("camera").at(-1).camera.position.forEach((v: number, i: number) => expect(v).toBeCloseTo(mine[i], 2));
+  });
+
+  test("the wheel zooms without scrolling the page", async () => {
+    await still();
+    const event = await emit(orbit(), "wheel", { deltaY: -200, deltaMode: 0 });
+    expect(event.defaultPrevented).toBe(true);
+    expect(sent("camera").at(-1).camera.position[2]).toBeLessThan(10);
+  });
+
+  test("orbits and zooms from the keyboard", async () => {
+    await still();
+    expect(orbit().getAttribute("tabindex")).toBe("0");
+    await emit(orbit(), "keydown", { key: "ArrowUp" });
+    expect(sent("camera").at(-1).camera.position[1]).toBeGreaterThan(0);
+    await click("Reset view");
+    await emit(orbit(), "keydown", { key: "+" });
+    expect(sent("camera").at(-1).camera.position[2]).toBeLessThan(10);
+  });
+
+  test("zooms an orthographic camera by its zoom factor", async () => {
+    await mount();
+    await fromPage({ type: "ready", duration: null });
+    await fromPage({ type: "drawn", t: 0, view: { ...view, orthographic: true } });
+    await emit(orbit(), "keydown", { key: "+" });
+    expect(sent("camera").at(-1).camera.zoom).toBeGreaterThan(1);
+  });
+});
+
+describe("SceneViewer and a scene that lies", () => {
+  test("ignores a malformed view, keeping the last good one", async () => {
+    await still();
+    for (const bad of [{}, { ...view, position: [NaN, 0, 0] }, null]) {
+      await fromPage({ type: "drawn", t: 0, view: bad });
+    }
+    await drag(50, 0);
+    const { position } = sent("camera").at(-1).camera;
+    expect(Math.hypot(...(position as [number, number, number]))).toBeCloseTo(10);
+  });
+
+  test("does not take the camera when it has no good view", async () => {
+    await mount();
+    await fromPage({ type: "ready", duration: null });
+    await fromPage({ type: "drawn", t: 0, view: {} });
+    await drag(50, 0);
+    expect(sent("camera")).toEqual([]);
+    expect(button("Reset view")).toBeUndefined();
+  });
+
+  for (const duration of [NaN, -1, 0, Infinity, "10", undefined]) {
+    test(`ignores ready with a duration of ${String(duration)}`, async () => {
+      await mount();
+      await fromPage({ type: "ready", duration });
+      expect(slider()).toBeNull();
+      expect(posted).toEqual([]);
+      expect(host.textContent).toContain("Loading scene");
+    });
+  }
+
+  test("survives an error message that is not a string", async () => {
+    await mount();
+    await fromPage({ type: "error", message: { toString: null, valueOf: null } });
+    expect(host.textContent).toContain("Unknown error");
+  });
+});
