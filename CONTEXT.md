@@ -126,7 +126,7 @@ The contract that `list_artifacts` returns type/mime/size per artifact so the mo
 _Avoid_: content negotiation, transcoding
 
 **Type-mapped response**:
-`read_artifact`'s per-type output: markdown → full text; mermaid/chart/ui/scene → capped text with offset continuation; image → MCP image content block; audio/video → unsupported-type message, bytes never cross MCP; asset → facts about it, or the source of a Sculta model.
+`read_artifact`'s per-type output: markdown → full text; mermaid/chart/ui/scene → capped text with offset continuation, and a scene also gets its asset names and ids in a second block; image → MCP image content block; audio/video → unsupported-type message, bytes never cross MCP; asset → facts about it, or the source of a Sculta model.
 _Avoid_: raw download, blob response
 
 ### Search
