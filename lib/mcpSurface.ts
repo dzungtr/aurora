@@ -1241,7 +1241,7 @@ function registerPushAssetTool(
           source.path !== undefined ? { path: source.path } : { url: source.url! },
           sizeCap
         );
-        const stored = await storeAsset({ store, liveBus, baseUrl, sizeCap, buildLimitMs }, push, bytes);
+        const stored = await storeAsset({ store, liveBus, baseUrl, sizeCap, buildLimitMs, readByAurora: true }, push, bytes);
         if (!stored.ok) return toolError(stored.message);
         const { result: { artifact, created }, result, deep_link } = stored;
         const ch = channelSummary(result);

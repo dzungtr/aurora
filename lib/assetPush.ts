@@ -8,6 +8,7 @@ import { artifactEvent, type LiveBus } from "./liveBus";
 import type { PendingPush } from "./pendingUploads";
 import { sessionPath } from "./routePaths";
 import { buildSculta, SCULTA_SOURCE_CAP } from "./scultaBuilder";
+import { withoutSourceText } from "./scultaRedact";
 
 /** What push_asset takes: a stored file's format, or Sculta source to build one from. */
 export const PUSH_FORMATS = [...ASSET_FORMATS, "sculta"] as const;
@@ -22,6 +23,8 @@ export interface AssetPushDeps {
   sizeCap: number;
   /** Time limit of a Sculta build; tests shorten it. */
   buildLimitMs?: number;
+  /** Aurora read the file itself, so an error must not quote it. */
+  readByAurora?: boolean;
 }
 
 type Prepared =
@@ -29,7 +32,7 @@ type Prepared =
   | { ok: false; message: string };
 
 /** The file to store: the pushed bytes, or the model built from them. */
-async function prepare({ sizeCap, buildLimitMs }: AssetPushDeps, format: PushFormat, bytes: Uint8Array): Promise<Prepared> {
+async function prepare({ sizeCap, buildLimitMs, readByAurora }: AssetPushDeps, format: PushFormat, bytes: Uint8Array): Promise<Prepared> {
   if (format !== "sculta") {
     const check = checkAsset(format, bytes);
     return check.ok ? { ok: true, file: { format, bytes } } : check;
@@ -43,11 +46,8 @@ async function prepare({ sizeCap, buildLimitMs }: AssetPushDeps, format: PushFor
   } catch {
     return { ok: false, message: "Sculta source must be UTF-8 text." };
   }
-  const build = await buildSculta(source, buildLimitMs);
-  if (!build.ok) return build;
-  if (build.glb.byteLength > sizeCap) {
-    return { ok: false, message: `The built model is ${build.glb.byteLength} bytes, over the ${sizeCap} byte cap of an asset.` };
-  }
+  const build = await buildSculta(source, { limitMs: buildLimitMs, sizeCap });
+  if (!build.ok) return readByAurora ? { ok: false, message: withoutSourceText(build.message) } : build;
   return { ok: true, file: { format: "glb", bytes: build.glb, sculta: { source: bytes, version: build.version } } };
 }
 

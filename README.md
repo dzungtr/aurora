@@ -83,7 +83,7 @@ The response gives the `artifact_id` and deep link, or why the file was refused 
 
 ### Sculta models
 
-`push_asset` with `format: "sculta"` takes [Sculta](https://github.com/wrong-nebula/sculta) source (UTF-8, at most 256 KiB), by upload link, path or URL. Aurora builds it once, shows the built `.glb` and stores both, and `read_artifact` returns the source unchanged. All named parts are built together in strict mode, and `load()` of other files is not supported. One build runs at a time, in a process of its own that is killed after 10 seconds. A failed build stores nothing and returns Sculta's error.
+`push_asset` with `format: "sculta"` takes [Sculta](https://github.com/wrong-nebula/sculta) source (UTF-8, at most 256 KiB), by upload link, path or URL. Aurora builds it once, shows the built `.glb` and stores both, and `read_artifact` returns the source unchanged. All named parts are built together in strict mode, and `load()` of other files is not supported. One build runs at a time, in a process of its own that is killed after 10 seconds, or on Linux when it takes more than 1 GiB of memory. A failed build stores nothing and returns Sculta's error; for a `path` or `url` source, the text that error copies from the file is left out.
 
 Aurora uses `sculta-3d`, which is **GPL-3.0-or-later**. A running aurora serves its licence text at `/licenses/sculta-3d`.
 

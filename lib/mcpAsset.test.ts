@@ -117,10 +117,10 @@ const FORMATS = [
 ] as const;
 
 describe("push_asset", () => {
-  it("is registered with the five formats, and the read table covers assets", async () => {
+  it("is registered with every format, and the read table covers assets", async () => {
     const { tools } = await withClient((client) => client.listTools());
     const tool = tools.find((t) => t.name === "push_asset")!;
-    expect((tool.inputSchema as any).properties.format.enum).toEqual(["glb", "stl", "obj", "ply", "hdr"]);
+    expect((tool.inputSchema as any).properties.format.enum).toEqual(["glb", "stl", "obj", "ply", "hdr", "sculta"]);
     expect(tools.find((t) => t.name === "read_artifact")!.description).toContain("- asset");
     expect(tools.find((t) => t.name === "list_artifacts")!.description).toContain("- asset");
   });

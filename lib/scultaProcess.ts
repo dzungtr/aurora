@@ -13,11 +13,16 @@ export const SCULTA_BUILD_ARG = "--sculta-build";
 /** Takes the source over IPC and answers once; the parent then ends this process. */
 export function runScultaBuild(): void {
   process.once("disconnect", () => process.exit());
-  process.once("message", async (source: string) => {
+  process.once("message", async ({ source, sizeCap }: { source: string; sizeCap: number }) => {
     try {
       const wasm = await Bun.file(wasmFile as unknown as string).bytes();
       const glb = await exportMesh(source, "glb", { scene: true, strict: true, wasm });
-      process.send!({ ok: true, glb });
+      // Checked here, so that an oversized model never reaches the server.
+      if (glb.byteLength > sizeCap) {
+        process.send!({ ok: false, message: `The built model is ${glb.byteLength} bytes, over the ${sizeCap} byte cap of an asset.` });
+      } else {
+        process.send!({ ok: true, glb });
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       process.send!({
