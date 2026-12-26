@@ -71,6 +71,16 @@ Aurora exposes MCP over **Streamable HTTP** at a fixed localhost URL (default `h
 
 3. Restart the agent. You should see aurora's tools listed.
 
+### Uploading assets to a container
+
+Aurora in a container cannot see your agent's files, so a `path` does not reach them. The agent calls `push_asset` without a `source` and gets an upload link, its expiry and a command to run on its own machine, with your file's path in place of `asset.glb`:
+
+```sh
+curl --fail-with-body -sS -T 'asset.glb' 'http://127.0.0.1:7634/upload/<token>'
+```
+
+The response gives the `artifact_id` and deep link, or why the file was refused (`--fail-with-body` needs curl 7.76 or later). A link expires after 10 minutes and works once; a refused upload does not use it up. At most 20 links wait at a time, and a restart drops them. The link starts with the same address as deep links (`publicUrl`, see below), so set that when agents reach aurora by another address. Anyone holding a link can use it, so treat it like a password.
+
 ### Available tools
 
 | Tool | Description |
@@ -82,7 +92,7 @@ Aurora exposes MCP over **Streamable HTTP** at a fixed localhost URL (default `h
 | `push_chart` | Render an ECharts chart (typed contract — `chart_type` + data, not raw options) |
 | `push_image` | Push an image artifact (path, base64, or URL — snapshotted into aurora's store) |
 | `push_video` | Push a video artifact (same snapshot semantics) |
-| `push_asset` | Store a 3D model (`glb`, `stl`, `obj`, `ply`) or lighting file (`hdr`) from a path or URL, at most 50 MiB. A model opens in 3D (Chrome or Edge 152+); an `hdr` shows as a file |
+| `push_asset` | Store a 3D model (`glb`, `stl`, `obj`, `ply`) or lighting file (`hdr`) from a path or URL, or through an [upload link](#uploading-assets-to-a-container), at most 50 MiB. A model opens in 3D (Chrome or Edge 152+); an `hdr` shows as a file |
 | `list_sessions` | List sessions, most recent activity first, paginated (`offset`, `limit`, plus `total`) |
 | `list_artifacts` | List a session's artifacts with type, mime, and size — decide what is readable before reading |
 | `read_artifact` | Read one artifact, mapped by type: markdown full text; mermaid/chart/ui/scene capped at 256 KiB with `offset` continuation, a scene's assets in a second block; image as an MCP image block (≤4 MiB); audio/video as an unsupported-type message with the deep link; asset as facts about it, never the file |

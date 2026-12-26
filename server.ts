@@ -1,7 +1,7 @@
 import indexHtml from "./index.html";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { ArtifactStore, InvalidArtifactIdError } from "./lib/artifactStore";
+import { ArtifactStore, DEFAULT_MEDIA_SIZE_CAP, InvalidArtifactIdError } from "./lib/artifactStore";
 import { LiveBus } from "./lib/liveBus";
 import { handleMcpRequest, type GenerationOptions } from "./lib/mcpSurface";
 import { loadPublicUrl } from "./lib/whitelist";
@@ -14,6 +14,7 @@ import {
   SCENE_MODULE_PREFIX,
   SCENE_ASSET_PREFIX,
   sceneAssetPath,
+  UPLOAD_PREFIX,
   SCENE_PROBE_TARGET_PATH,
   SCENE_PROBE_REDIRECT_PATH,
 } from "./lib/routePaths";
@@ -27,6 +28,8 @@ import {
 } from "./lib/scenePage";
 import { canRunScenes } from "./lib/sceneBrowser";
 import { isModelFormat } from "./lib/assetCheck";
+import { createAssetUpload } from "./lib/assetUpload";
+import { PendingUploads, type UploadLinks } from "./lib/pendingUploads";
 import { MODEL_ASSET_NAME, modelViewerSource } from "./lib/modelViewerSource";
 import { threeLibraryFile } from "./lib/threeLibrary";
 import { createSceneRenderer, loadBrowserUrl, type SceneRenderer } from "./lib/sceneRenderer";
@@ -144,6 +147,8 @@ export interface ServerOptions {
    * not registered.
    */
   sceneRenderer?: SceneRenderer | null;
+  /** Upload link injection point (tests control its clock and limit). */
+  pendingUploads?: UploadLinks;
 }
 
 /**
@@ -257,6 +262,9 @@ export function createServer(port: number, options: ServerOptions = {}) {
   const browserUrl = options.sceneRenderer === undefined ? loadBrowserUrl(process.env) : undefined;
   // One per process: it queues renders, and the MCP surface is rebuilt per request.
   const renderScene = options.sceneRenderer ?? (browserUrl ? createSceneRenderer(browserUrl) : undefined);
+  // One per process too: a link made by one MCP request is used by a later upload.
+  const uploads = options.pendingUploads ?? new PendingUploads();
+  const receiveUpload = createAssetUpload(artifactStore, uploads, options.mediaSizeCap ?? DEFAULT_MEDIA_SIZE_CAP, liveBus);
   const externalPort = process.env.AURORA_PUBLIC_PORT ? Number(process.env.AURORA_PUBLIC_PORT) : port;
   const httpServer = Bun.serve({
     port,
@@ -342,10 +350,16 @@ export function createServer(port: number, options: ServerOptions = {}) {
           }
         },
       },
+      [`${UPLOAD_PREFIX}/:token`]: {
+        PUT(req) {
+          const { token } = (req as any).params ?? {};
+          return receiveUpload(req, token, resolvePublicBaseUrl(externalPort, loadPublicUrl()));
+        },
+      },
       "/mcp": {
         async POST(req) {
           try {
-            return await handleMcpRequest(req, artifactStore, resolvePublicBaseUrl(externalPort, loadPublicUrl()), options.mediaSizeCap, liveBus, generation, searchStack?.search, renderScene);
+            return await handleMcpRequest(req, artifactStore, resolvePublicBaseUrl(externalPort, loadPublicUrl()), uploads, options.mediaSizeCap, liveBus, generation, searchStack?.search, renderScene);
           } catch (err) {
             console.error(err);
             return errorResponse(500, "MCP handler error");
