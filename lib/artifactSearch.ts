@@ -9,7 +9,7 @@ import { QUERY_TIMEOUT_MS, type EmbeddingClient } from "./embeddingClient";
  * the reason. An embedding problem never becomes an error.
  */
 
-export const SEARCH_TYPES = ["markdown", "mermaid", "chart", "ui", "scene", "image"] as const;
+export const SEARCH_TYPES = ["markdown", "mermaid", "chart", "ui", "scene", "image", "asset"] as const;
 export type SearchType = (typeof SEARCH_TYPES)[number];
 
 export const DEFAULT_SEARCH_LIMIT = 10;

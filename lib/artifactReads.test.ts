@@ -184,3 +184,28 @@ describe("scene reads", () => {
     expect(READ_ARTIFACT_TYPE_TABLE).toContain("mermaid | chart | ui | scene → text");
   });
 });
+
+describe("asset reads", () => {
+  const meta = {
+    artifact_id: "m1", seq: 1, type: "asset", title: "Ship", created_at: "t", updated_at: "t",
+    format: "stl", up: "z", mime: "model/stl", size: 684, description: "a small ship",
+  } as const;
+
+  it("returns facts in one text block, never the file", () => {
+    const content = mapArtifactToContent(meta, null, { deepLink: "http://x/s/s1/m1" });
+    expect(content).toHaveLength(1);
+    const { text } = content[0] as { text: string };
+    for (const fact of ["m1", "Ship", ".stl", "684 bytes", "up: z", "a small ship", "http://x/s/s1/m1"]) {
+      expect(text).toContain(fact);
+    }
+  });
+
+  it("states no up axis for lighting", () => {
+    const [block] = mapArtifactToContent({ ...meta, format: "hdr", up: undefined }, null);
+    expect((block as { text: string }).text).not.toContain("up:");
+  });
+
+  it("is in the type table", () => {
+    expect(READ_ARTIFACT_TYPE_TABLE).toContain("- asset");
+  });
+});

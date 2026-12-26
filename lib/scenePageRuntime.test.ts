@@ -432,3 +432,67 @@ describe("scene page named views", () => {
     });
   }
 });
+
+/** The page told to load assets; `fetched` maps each URL to what the server answers. */
+async function loadAssets(declared: Record<string, string>, fetched: Record<string, Response>) {
+  const sent: any[] = [];
+  const window = { parent: { postMessage: (m: unknown) => sent.push(m) }, addEventListener() {}, devicePixelRatio: 1 };
+  const document = {
+    querySelector: (selector: string) =>
+      selector.includes("aurora-scene-assets") ? { content: JSON.stringify(declared) } : null,
+    createElement: () => ({}),
+    body: { appendChild() {} },
+    head: {
+      appendChild(script: { src: string; onload(): void; onerror(): void }) {
+        queueMicrotask(() => (script.src.endsWith("/redirect") ? script.onerror() : script.onload()));
+      },
+    },
+  };
+  class Renderer {
+    debug = {};
+    domElement = {};
+    setPixelRatio() {}
+    setSize() {}
+    render() {}
+  }
+  let received: Record<string, string> | undefined;
+  const scene = ({ assets }: { assets: Record<string, string> }) => {
+    received = assets;
+    return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera() };
+  };
+  const load_ = async (url: string) => (url === "three" ? { ...THREE, WebGLRenderer: Renderer } : { default: scene });
+  new Function("window", "document", "location", "load_", "requestAnimationFrame", "fetch", runtime)(
+    window,
+    document,
+    { search: "?module=/scene/modules/s/a" },
+    load_,
+    () => {},
+    async (url: string) => fetched[url] ?? new Response("", { status: 404 })
+  );
+  await Bun.sleep(20);
+  return { received, sent };
+}
+
+describe("scene page assets", () => {
+  it("hands the scene a blob: URL for each declared asset, holding its bytes", async () => {
+    const { received, sent } = await loadAssets(
+      { ship: "/a?token=1", sky: "/b?token=2" },
+      { "/a?token=1": new Response("ship bytes"), "/b?token=2": new Response("sky bytes") }
+    );
+    expect(Object.keys(received!)).toEqual(["ship", "sky"]);
+    expect(received!.ship).toStartWith("blob:");
+    expect(await (await fetch(received!.sky!)).text()).toBe("sky bytes");
+    expect(sent.map((m) => m.type)).toEqual(["ready"]);
+  });
+
+  it("gives an empty object when none are declared", async () => {
+    expect((await loadAssets({}, {})).received).toEqual({});
+  });
+
+  it("names the missing asset and never runs the scene", async () => {
+    const { received, sent } = await loadAssets({ ship: "/a", keel: "/gone" }, { "/a": new Response("x") });
+    expect(received).toBeUndefined();
+    expect(sent.map((m) => m.type)).toEqual(["error"]);
+    expect(sent[0].message).toContain('"keel"');
+  });
+});

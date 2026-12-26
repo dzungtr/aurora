@@ -186,7 +186,7 @@ export class Indexer {
   private async syncArtifact(session_id: string, artifact_id: string): Promise<void> {
     const meta = await this.store.getArtifactMeta(session_id, artifact_id);
     const content =
-      meta === null || meta.type === "audio" || meta.type === "video" || meta.type === "image"
+      meta === null || ["audio", "video", "image", "asset"].includes(meta.type)
         ? ""
         : ((await this.store.getArtifact(session_id, artifact_id))?.content ?? "");
     const chunks = meta === null ? [] : chunksFor(meta, content);
@@ -262,7 +262,7 @@ function keyOf(ref: { session_id: string; artifact_id: string }): string {
   return `${ref.session_id}/${ref.artifact_id}`;
 }
 
-/** SHA-256 of `title + "\n" + content` for text types (plus the description when there is one); of `title + "\n" + updated_at + "\n" + size` for images. */
+/** SHA-256 of `title + "\n" + content` for text types (plus the description when there is one); of `title + "\n" + updated_at + "\n" + size` for images and, with the description, assets. */
 export function contentHash(
   meta: { type: string; title: string; updated_at: string; size?: number; description?: string },
   content: string
@@ -270,6 +270,8 @@ export function contentHash(
   const input =
     meta.type === "image"
       ? `${meta.title}\n${meta.updated_at}\n${meta.size}`
+      : meta.type === "asset"
+      ? [meta.title, meta.description ?? "", meta.updated_at, meta.size].join("\n")
       : [meta.title, ...(meta.description ? [meta.description] : []), content].join("\n");
   return createHash("sha256").update(input).digest("hex");
 }

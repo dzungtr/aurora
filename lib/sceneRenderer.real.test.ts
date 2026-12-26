@@ -4,11 +4,24 @@
  *   docker run -d --rm --name aurora-test-browser -p 127.0.0.1:9333:9222 \
  *     chromedp/headless-shell:160.0.8195.45 --enable-unsafe-swiftshader
  *   AURORA_TEST_BROWSER_URL=http://127.0.0.1:9333 bun test sceneRenderer.real
+ *
+ * The asset tests also need the browser to reach this process, as
+ * host.docker.internal.
  */
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, beforeAll, afterAll } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import puppeteer from "puppeteer-core";
 import { connectBrowser, createSceneRenderer, InvalidTimesError, type SceneCamera } from "./sceneRenderer";
+import { createServer } from "../server";
+import { ArtifactStore } from "./artifactStore";
+import type { AssetFormat } from "./assetCheck";
+import { mintSceneToken } from "./sceneAccess";
+import { scenePageHtml } from "./scenePage";
+import { sceneAssetPath, sceneModulePath, scenePagePath } from "./routePaths";
+import { binaryStl, glb, hdr, obj, ply, png as onePixelColour } from "./tinyAssets";
 
 const url = process.env.AURORA_TEST_BROWSER_URL;
 const SIZE = { width: 768, height: 432 };
@@ -520,5 +533,185 @@ export default function ({ width, height }) {
     }
     // The scene's own camera still sees the fog.
     expect(find(own!, orange).count).toBe(0);
+  }, 60_000);
+});
+
+// Assets in the scene page (spec #149): a real aurora server behind a recording
+// proxy, so that everything the page's browser asks for is seen.
+describe.skipIf(!url)("the scene page with assets, in a real browser", () => {
+  const AURORA_PORT = 5478;
+  let dir: string;
+  let aurora: ReturnType<typeof createServer>;
+  let store: ArtifactStore;
+  let proxy: ReturnType<typeof Bun.serve>;
+  let outside: ReturnType<typeof Bun.serve>;
+  let origin: string;
+  let seen: string[] = [];
+  let outsideHits = 0;
+  /** When set, this module runs instead of the stored one, with these assets declared. */
+  let custom: { code: string; assets: Record<string, string> } | undefined;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "aurora-real-asset-"));
+    aurora = createServer(AURORA_PORT, { artifactsDir: dir, sceneRenderer: null, embedding: null });
+    store = new ArtifactStore(dir);
+    proxy = Bun.serve({
+      port: 0,
+      hostname: "0.0.0.0",
+      async fetch(req) {
+        const { pathname, search } = new URL(req.url);
+        seen.push(`${req.method} ${pathname}`);
+        const res = await fetch(`http://127.0.0.1:${AURORA_PORT}${pathname}${search}`, {
+          method: req.method,
+          headers: req.headers,
+          redirect: "manual",
+        });
+        if (custom && pathname === "/scene/page") {
+          return new Response(scenePageHtml("t", custom.assets), { headers: res.headers });
+        }
+        if (custom && pathname.startsWith("/scene/modules/")) {
+          const headers = new Headers(res.headers);
+          headers.set("content-type", "text/javascript");
+          headers.set("access-control-allow-origin", "null");
+          return new Response(custom.code, { headers });
+        }
+        return res;
+      },
+    });
+    outside = Bun.serve({ port: 0, hostname: "0.0.0.0", fetch: () => (outsideHits++, new Response("")) });
+    origin = `http://host.docker.internal:${proxy.port}`;
+  });
+
+  afterAll(() => {
+    proxy?.stop(true);
+    outside?.stop(true);
+    aurora?.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const push = async (format: AssetFormat, bytes: Uint8Array, up?: "y" | "z") =>
+    (await store.pushAsset({ session_id: "real", title: format, format, bytes, up })).artifact;
+  const assetUrl = (artifact: { artifact_id: string }) => {
+    const path = sceneAssetPath("real", artifact.artifact_id, "1");
+    return `${path}&token=${mintSceneToken(path.split("?")[0]!)}`;
+  };
+
+  /** Open an artifact's scene page as a viewer's browser does, and take a picture at t = 0. */
+  async function open(artifactId: string) {
+    const browser = await connectBrowser(url!);
+    const context = await browser.createBrowserContext();
+    try {
+      const page = await context.newPage();
+      await page.setViewport({ ...SIZE, deviceScaleFactor: 1 });
+      const messages: any[] = [];
+      await page.exposeFunction("record", (message: unknown) => messages.push(message));
+      await page.evaluateOnNewDocument(`addEventListener("message", (event) => {
+        if (event.data?.aurora === "scene" && event.data.type !== "time") record(event.data);
+      });`);
+      await page.goto(origin + scenePagePath(sceneModulePath("real", artifactId, "1")));
+      const next = async (...types: string[]) => {
+        for (let i = 0; i < 300; i++) {
+          const found = messages.find((m) => types.includes(m.type));
+          if (found) return found;
+          await Bun.sleep(50);
+        }
+        throw new Error(`no ${types} message; got ${JSON.stringify(messages)}`);
+      };
+      const loaded = await next("ready", "error", "unsupported");
+      expect(loaded).toMatchObject({ type: "ready" });
+      await page.evaluate(`window.postMessage({ aurora: "scene", type: "time", t: 0 }, "*")`);
+      expect(await next("drawn", "error")).toMatchObject({ type: "drawn" });
+      return await page.screenshot({ encoding: "base64" });
+    } finally {
+      await context.close();
+      await browser.disconnect();
+    }
+  }
+
+  /** The box of everything that is not the viewer's background. */
+  function subject(still: string) {
+    const image = pixels(still);
+    const background = [...image.at(0, 0)];
+    let [left, right, top, bottom] = [image.width, 0, image.height, 0];
+    for (let y = 0; y < image.height; y++) {
+      for (let x = 0; x < image.width; x++) {
+        if (image.at(x, y).every((v, i) => Math.abs(v - background[i]!) < 8)) continue;
+        [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
+      }
+    }
+    return { background, left, right, top, bottom, width: right - left, height: bottom - top, image };
+  }
+
+  for (const [format, bytes, up] of [
+    ["glb", glb(), "z"],
+    ["stl", binaryStl(), "z"],
+    ["obj", obj(), "z"],
+    ["ply", ply(), "z"],
+    ["stl", binaryStl(), "y"],
+  ] as const) {
+    it(`shows a whole .${format} with up ${up} in the model viewer`, async () => {
+      const artifact = await push(format, bytes, up);
+      seen = [];
+      const still = await open(artifact.artifact_id);
+      if (process.env.AURORA_TEST_STILLS_DIR) {
+        await Bun.write(`${process.env.AURORA_TEST_STILLS_DIR}/model-${format}-${up}.png`, Buffer.from(still, "base64"));
+      }
+      const box = subject(still);
+      expect(box.width).toBeGreaterThan(40);
+      expect(box.height).toBeGreaterThan(SIZE.height * 0.2);
+      expect(box.left).toBeGreaterThan(0);
+      expect(box.top).toBeGreaterThan(0);
+      expect(box.right).toBeLessThan(SIZE.width - 1);
+      expect(box.bottom).toBeLessThan(SIZE.height - 1);
+      // The cube is three tall along z: upright it is tall, and lying along the view it is not.
+      if (up === "z") expect(box.height).toBeGreaterThan(box.width * 1.4);
+      else expect(box.height).toBeLessThan(box.width * 1.4);
+      expect(seen).toContain(`GET /scene/assets/real/${artifact.artifact_id}`);
+    }, 60_000);
+  }
+
+  it("draws the texture stored inside a .glb", async () => {
+    const artifact = await push("glb", glb(onePixelColour(0, 255, 0)), "z");
+    const still = await open(artifact.artifact_id);
+    expect(find(still, (r, g, b) => r < 40 && g > 220 && b < 40).count).toBeGreaterThan(2000);
+  }, 60_000);
+
+  it("loads lighting and a model, and still cannot reach aurora's API or anywhere else", async () => {
+    const sky = await push("hdr", hdr());
+    const model = await push("glb", glb());
+    const away = `http://host.docker.internal:${outside.port}/x`;
+    custom = {
+      assets: { sky: assetUrl(sky), model: assetUrl(model) },
+      code: `import * as THREE from 'three';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+export default async function ({ assets }) {
+  const sky = await new HDRLoader().loadAsync(assets.sky);
+  if (sky.image.width !== 4) throw new Error('bad hdr');
+  await new GLTFLoader().loadAsync(assets.model);
+  const reached = [];
+  const attempt = async (name, run) => { try { await run(); reached.push(name); } catch {} };
+  const api = ${JSON.stringify(`ORIGIN/api/preview`)};
+  await attempt('api GET', () => fetch(api + '/sessions'));
+  await attempt('api no-cors GET', () => fetch(api + '/sessions', { mode: 'no-cors' }));
+  await attempt('api no-cors POST', () => fetch(api + '/index/reindex', { method: 'POST', mode: 'no-cors' }));
+  await attempt('traversal', () => fetch(${JSON.stringify(`ORIGIN/scene/assets/`)} + '../../api/preview/sessions', { mode: 'no-cors' }));
+  await attempt('outside', () => fetch(${JSON.stringify(away)}, { mode: 'no-cors' }));
+  navigator.sendBeacon(api + '/index/reindex', 'x');
+  await new Promise((done) => { const s = new WebSocket(api.replace('http', 'ws').replace('/api/preview', '/ws')); s.onopen = s.onerror = done; });
+  await new Promise((done) => setTimeout(done, 500));
+  if (reached.length) throw new Error('reached ' + reached);
+  return { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera() };
+}`.replaceAll("ORIGIN", origin),
+    };
+    try {
+      seen = [];
+      await open(model.artifact_id);
+      expect(seen.filter((entry) => entry.includes("/scene/assets/"))).toHaveLength(2);
+      expect(seen.filter((entry) => entry.includes("/api/") || entry.includes("/ws"))).toEqual([]);
+      expect(outsideHits).toBe(0);
+    } finally {
+      custom = undefined;
+    }
   }, 60_000);
 });

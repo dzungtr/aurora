@@ -2,7 +2,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import type { ArtifactMeta, ArtifactStore, ChannelOptions, MediaSource, PushResult } from "./artifactStore";
-import { DEFAULT_MEDIA_SIZE_CAP } from "./artifactStore";
+import { DEFAULT_MEDIA_SIZE_CAP, readAssetSource } from "./artifactStore";
+import { ASSET_FORMATS, checkAsset } from "./assetCheck";
 import {
   mapArtifactToContent,
   READ_ARTIFACT_TYPE_TABLE,
@@ -824,7 +825,7 @@ function searchText(response: SearchResponse, shown: number): string {
 }
 
 /**
- * Load the payload a read needs: audio/video resolve to null so their bytes
+ * Load the payload a read needs: audio/video/asset resolve to null so their bytes
  * never enter the process (spec #67 D4). Images are loaded whole because the
  * decoded cap is enforced by the mapper, which names the blob URL instead of
  * shipping over-cap bytes.
@@ -834,7 +835,7 @@ async function readPayload(
   sessionId: string,
   meta: ArtifactMeta
 ): Promise<ArtifactReadPayload> {
-  if (meta.type === "audio" || meta.type === "video") return null;
+  if (meta.type === "audio" || meta.type === "video" || meta.type === "asset") return null;
   if (meta.type === "image") {
     const blob = await store.blobPath(sessionId, meta.artifact_id);
     if (!blob) throw new Error(`Image artifact ${meta.artifact_id} has no snapshot blob on disk`);
@@ -1150,6 +1151,84 @@ function registerMediaTool(
   );
 }
 
+const PUSH_ASSET_DESCRIPTION = (capMib: number) =>
+  `Push a 3D model or lighting file to an aurora preview session as an asset. A person who opens a model (glb, stl, obj, ply) sees it in 3D and can orbit it, in Chrome or Edge 152+; an hdr shows as a file. ` +
+  `The file is checked, then stored byte for byte: at most ${capMib} MiB, self-contained (no multi-file .gltf or .mtl, no Draco, Meshopt or KTX2 compression; a .glb keeps every buffer and image inside). ` +
+  "source is required: { path } (absolute, on aurora's machine) or { url } (fetched by aurora). " +
+  "Push the same artifact_id to replace a model. Returns a deep link and the artifact_id.";
+
+function registerPushAssetTool(
+  server: McpServer,
+  store: ArtifactStore,
+  baseUrl: string,
+  sizeCap: number,
+  liveBus: LiveBus | undefined
+) {
+  server.registerTool(
+    "push_asset",
+    {
+      title: "Push 3D model or lighting file",
+      description: PUSH_ASSET_DESCRIPTION(sizeCap / 1048576),
+      inputSchema: {
+        session_id: ID_SCHEMA.describe("Session id; agent-minted, unique per agent run"),
+        title: z.string().min(1).describe("Human-visible artifact title"),
+        format: z.enum(ASSET_FORMATS).describe("The file's format"),
+        // Optional in the schema so that leaving it out gets an explanation.
+        source: z
+          .object({
+            path: z.string().optional().describe("Absolute file path on aurora's machine"),
+            url: z.string().optional().describe("URL, fetched server-side"),
+          })
+          .optional()
+          .describe("Required: exactly one of path or url"),
+        up: z
+          .enum(["y", "z"])
+          .optional()
+          .describe('Which axis of the model points up in the viewer (default "y"; CAD exports are often "z"). Models only'),
+        description: z.string().optional().describe("What the file holds; search finds an asset by its title and this"),
+        artifact_id: OPTIONAL_ID_SCHEMA,
+        session_title: SESSION_TITLE_SCHEMA,
+      },
+    },
+    async ({ session_id, title, format, source, up, description, artifact_id, session_title }) => {
+      try {
+        if (!source) return toolError("source is required: pass source: { path } or source: { url }.");
+        if ((source.path === undefined) === (source.url === undefined)) {
+          return toolError("source needs exactly one of path or url.");
+        }
+        if (format === "hdr" && up !== undefined) return toolError("up applies to models only; leave it out for hdr.");
+        const bytes = await readAssetSource(
+          source.path !== undefined ? { path: source.path } : { url: source.url! },
+          sizeCap
+        );
+        const check = checkAsset(format, bytes);
+        if (!check.ok) return toolError(`${check.message} Nothing was stored.`);
+        const result = await store.pushAsset({
+          session_id,
+          title,
+          format,
+          bytes,
+          up,
+          description,
+          artifact_id,
+          session_title,
+        });
+        liveBus?.broadcast(artifactEvent(result));
+        const { artifact, created } = result;
+        const deep_link = `${baseUrl}${sessionPath(session_id)}`;
+        const ch = channelSummary(result);
+        const text = `${created ? "Pushed" : "Replaced"} asset artifact ${artifact.artifact_id} in session ${session_id}.${ch.text} Deep link: ${deep_link}`;
+        return {
+          content: [{ type: "text" as const, text }],
+          structuredContent: { session_id, artifact_id: artifact.artifact_id, created, ...ch.structured, deep_link },
+        };
+      } catch (err) {
+        return toolError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  );
+}
+
 const PUSH_SCENE_DESCRIPTION = `Push a Three.js scene to an aurora preview session, shown live to the human in Chrome or Edge 152+ (other browsers show why they cannot run it, instead of the scene). Returns a deep link and the artifact_id. Only syntax, the default export and imports are checked: the scene is NOT run or rendered by this call.
 
 The code is a JavaScript module (no TypeScript, no JSX), at most ${SCENE_SOURCE_CAP_BYTES / 1024} KiB:
@@ -1438,6 +1517,7 @@ export async function handleMcpRequest(
   );
 
   registerPushUiTool(server, store, baseUrl, liveBus);
+  registerPushAssetTool(server, store, baseUrl, mediaSizeCap, liveBus);
   registerPushSceneTool(server, store, baseUrl, liveBus, renderScene !== undefined);
   if (renderScene) registerRenderSceneTool(server, store, renderScene);
 

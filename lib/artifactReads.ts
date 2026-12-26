@@ -13,7 +13,7 @@ export const TEXT_READ_CAP_BYTES = 256 * 1024;
 /** Decoded cap for inline image blocks; larger blobs are named by URL instead. */
 export const IMAGE_READ_CAP_BYTES = 4 * 1024 * 1024;
 
-/** Artifact source for a read: text for source types, bytes for image, null for audio/video (bytes never cross MCP). */
+/** Artifact source for a read: text for source types, bytes for image, null for audio/video/asset (bytes never cross MCP). */
 export type ArtifactReadPayload = { text: string } | { bytes: Uint8Array } | null;
 
 /** The MCP content blocks a read may emit (SDK CallToolResult content union, subset). */
@@ -43,14 +43,15 @@ export const READ_ARTIFACT_TYPE_TABLE = [
   `- mermaid | chart | ui | scene → text, capped at ${TEXT_READ_CAP_BYTES / 1024} KiB per call; the truncation marker states total size and the offset to continue from (pass offset=<n>)`,
   `- image → MCP image content block (base64) when ≤${IMAGE_READ_CAP_BYTES / 1048576} MiB decoded; above that a text error names the blob URL`,
   "- audio | video → unsupported-type text message with the deep link; bytes never cross MCP",
+  "- asset → facts about it (format, size, up axis, description, deep link); the file never crosses MCP",
 ].join("\n");
 
 /**
  * Map one artifact to the MCP content blocks its type allows.
  *
- * Precondition: `meta.type` is one of the eight known artifact types and the
+ * Precondition: `meta.type` is one of the nine known artifact types and the
  * payload shape matches it (text for markdown/mermaid/chart/ui/scene, bytes for
- * image, null for audio/video).
+ * image, null for audio/video/asset).
  */
 export function mapArtifactToContent(
   meta: ArtifactMeta,
@@ -60,6 +61,9 @@ export function mapArtifactToContent(
   if (UNSUPPORTED_TYPES.has(meta.type)) {
     return [{ type: "text", text: unsupportedTypeMessage(meta, opts) }];
   }
+  if (meta.type === "asset") {
+    return [{ type: "text", text: assetFacts(meta, opts) }];
+  }
   if (meta.type === "image") {
     return imageContent(meta, bytesOf(payload), opts);
   }
@@ -67,7 +71,7 @@ export function mapArtifactToContent(
   if (UNCAPPED_TEXT_TYPES.has(meta.type)) {
     return [{ type: "text", text }];
   }
-  // mermaid/chart/ui/scene — and, defensively, any type outside the known eight —
+  // mermaid/chart/ui/scene — and, defensively, any type outside the known nine —
   // page through the 256 KiB cap rather than risking a context-blowing read.
   return cappedText(meta, text, opts.offset ?? 0);
 }
@@ -144,6 +148,18 @@ function unsupportedTypeMessage(meta: ArtifactMeta, opts: ReadOptions): string {
     `cannot be read over MCP: aurora never sends ${meta.type} bytes to agents ` +
     `(no MCP content type can carry it reliably). Deep link: ${opts.deepLink ?? "(deep link unavailable)"}`
   );
+}
+
+function assetFacts(meta: ArtifactMeta, opts: ReadOptions): string {
+  return [
+    `Asset artifact ${meta.artifact_id} ("${meta.title}")`,
+    `format: .${meta.format ?? "unknown"} (${meta.mime ?? "unknown mime"})`,
+    `size: ${meta.size === undefined ? "unknown" : `${meta.size} bytes`}`,
+    ...(meta.up ? [`up: ${meta.up}`] : []),
+    ...(meta.description ? [`description: ${meta.description}`] : []),
+    `deep link: ${opts.deepLink ?? "(deep link unavailable)"}`,
+    "The file itself is never sent over MCP.",
+  ].join("\n");
 }
 
 function mib(bytes: number): string {

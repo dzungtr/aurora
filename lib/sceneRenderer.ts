@@ -10,7 +10,7 @@ import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { CDP_MAX_MESSAGE_BYTES, CDP_MAX_TOTAL_BYTES, openCdpTransport, type CdpLimit } from "./cdpTransport";
 import { SCENE_LIB_PREFIX, SCENE_MODULE_PREFIX, SCENE_PAGE_PATH, scenePagePath } from "./routePaths";
 import { SCENE_MIN_CHROMIUM } from "./sceneBrowser";
-import { SCENE_PAGE_HEADERS, scenePageHtml, sceneProbeResponse } from "./scenePage";
+import { scenePageHeaders, scenePageHtml, sceneProbeResponse } from "./scenePage";
 import { threeLibraryFile } from "./threeLibrary";
 
 export const SCENE_RENDER_LIMIT_MS = 20_000;
@@ -115,7 +115,7 @@ const script = (source: string, allowOrigin: "*" | "null") =>
 export async function sceneFile(url: string, code: string): Promise<Response | null> {
   const { origin, pathname } = new URL(url);
   if (origin !== SCENE_RENDER_ORIGIN) return null;
-  if (pathname === SCENE_PAGE_PATH) return new Response(scenePageHtml(), { headers: SCENE_PAGE_HEADERS });
+  if (pathname === SCENE_PAGE_PATH) return new Response(scenePageHtml(), { headers: scenePageHeaders([SCENE_RENDER_ORIGIN]) });
   if (pathname === MODULE_PATH) return script(code, "null");
   if (pathname.startsWith(SCENE_LIB_PREFIX)) {
     const source = threeLibraryFile(pathname.slice(SCENE_LIB_PREFIX.length));

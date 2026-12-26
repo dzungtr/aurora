@@ -107,3 +107,27 @@ describe("ArtifactStage scene", () => {
     }
   });
 });
+
+describe("ArtifactStage asset", () => {
+  const asset = (format: string) => ({ ...make("asset", ""), format, size: 2048 }) as Artifact;
+
+  test("a model is shown by the scene viewer, sandboxed, in both frames", () => {
+    for (const format of ["glb", "stl", "obj", "ply"]) {
+      for (const frame of ["card", "page"] as const) {
+        const out = html(asset(format), frame);
+        expect(out).toContain('sandbox="allow-scripts"');
+        expect(out).not.toContain("allow-same-origin");
+        expect(out).toContain("/scene/page?module=");
+        expect(out).toContain("push_asset");
+      }
+    }
+  });
+
+  test("lighting is a file card, not a 3D view", () => {
+    const out = html(asset("hdr"), "card");
+    expect(out).not.toContain("<iframe");
+    expect(out).toContain("aur-asset");
+    expect(out).toContain("t.hdr");
+    expect(out).toContain("2.0 KiB");
+  });
+});
