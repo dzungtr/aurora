@@ -47,4 +47,4 @@ _Pointers only — current decision above. Fallback `git log -p` on this file._
 
 | Date | PR | Change |
 |---|---|---|
-| 2026-12-26 | #PR | Scenes load declared assets, and aurora supplies a model viewer (ADR-0015). |
+| 2026-12-26 | #156 | Scenes load declared assets, and aurora supplies a model viewer (ADR-0015). |
