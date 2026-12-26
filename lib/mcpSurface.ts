@@ -3,13 +3,15 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import type { ArtifactMeta, ArtifactStore, ChannelOptions, MediaSource, PushResult } from "./artifactStore";
 import { DEFAULT_MEDIA_SIZE_CAP, readAssetSource } from "./artifactStore";
-import { ASSET_FORMATS, checkAsset } from "./assetCheck";
+import { ASSET_FORMATS } from "./assetCheck";
+import { storeAsset } from "./assetPush";
+import type { UploadLinks } from "./pendingUploads";
 import {
   mapArtifactToContent,
   READ_ARTIFACT_TYPE_TABLE,
   type ArtifactReadPayload,
 } from "./artifactReads";
-import { artifactPath, sessionPath } from "./routePaths";
+import { artifactPath, sessionPath, UPLOAD_PREFIX } from "./routePaths";
 import { artifactEvent, type LiveBus } from "./liveBus";
 import { CHART_TYPES, chartContractError, chartPushSchema } from "./chartContract";
 import {
@@ -1160,15 +1162,17 @@ function registerMediaTool(
 const PUSH_ASSET_DESCRIPTION = (capMib: number) =>
   `Push a 3D model or lighting file to an aurora preview session as an asset. A person who opens a model (glb, stl, obj, ply) sees it in 3D and can orbit it, in Chrome or Edge 152+; an hdr shows as a file. ` +
   `The file is checked, then stored byte for byte: at most ${capMib} MiB, self-contained (no multi-file .gltf or .mtl, no Draco, Meshopt or KTX2 compression; a .glb keeps every buffer and image inside). ` +
-  "source is required: { path } (absolute, on aurora's machine) or { url } (fetched by aurora). " +
-  "Push the same artifact_id to replace a model. Returns a deep link and the artifact_id.";
+  "If aurora can read the file, pass source: { path } (absolute, on aurora's machine) or { url } (fetched by aurora): returns a deep link and the artifact_id. " +
+  "Otherwise (aurora in a container cannot see your files) leave source out: returns a one-time upload link, its expiry and a curl command. Run the command with your file's path; it prints the artifact_id and deep link, or why it failed. " +
+  "Push the same artifact_id to replace a model.";
 
 function registerPushAssetTool(
   server: McpServer,
   store: ArtifactStore,
   baseUrl: string,
   sizeCap: number,
-  liveBus: LiveBus | undefined
+  liveBus: LiveBus | undefined,
+  uploads: UploadLinks
 ) {
   server.registerTool(
     "push_asset",
@@ -1179,14 +1183,13 @@ function registerPushAssetTool(
         session_id: ID_SCHEMA.describe("Session id; agent-minted, unique per agent run"),
         title: z.string().min(1).describe("Human-visible artifact title"),
         format: z.enum(ASSET_FORMATS).describe("The file's format"),
-        // Optional in the schema so that leaving it out gets an explanation.
         source: z
           .object({
             path: z.string().optional().describe("Absolute file path on aurora's machine"),
             url: z.string().optional().describe("URL, fetched server-side"),
           })
           .optional()
-          .describe("Required: exactly one of path or url"),
+          .describe("Exactly one of path or url. Leave out to get an upload link"),
         up: z
           .enum(["y", "z"])
           .optional()
@@ -1198,30 +1201,31 @@ function registerPushAssetTool(
     },
     async ({ session_id, title, format, source, up, description, artifact_id, session_title }) => {
       try {
-        if (!source) return toolError("source is required: pass source: { path } or source: { url }.");
-        if ((source.path === undefined) === (source.url === undefined)) {
+        if (source && (source.path === undefined) === (source.url === undefined)) {
           return toolError("source needs exactly one of path or url.");
         }
         if (format === "hdr" && up !== undefined) return toolError("up applies to models only; leave it out for hdr.");
+        const push = { session_id, title, format, up, description, artifact_id, session_title };
+        if (!source) {
+          const { token, expiresAt } = uploads.create(push);
+          const upload_url = `${baseUrl}${UPLOAD_PREFIX}/${token}`;
+          const expires_at = new Date(expiresAt).toISOString();
+          const command = `curl --fail-with-body -sS -T 'asset.${format}' '${upload_url}'`;
+          const text =
+            `Nothing is stored yet. Send the file to ${upload_url} before ${expires_at}:\n\n${command}\n\n` +
+            `Replace asset.${format} with your file's path. The link works once; if the upload is refused, fix the file and run it again.`;
+          return {
+            content: [{ type: "text" as const, text }],
+            structuredContent: { upload_url, expires_at, command },
+          };
+        }
         const bytes = await readAssetSource(
           source.path !== undefined ? { path: source.path } : { url: source.url! },
           sizeCap
         );
-        const check = checkAsset(format, bytes);
-        if (!check.ok) return toolError(`${check.message} Nothing was stored.`);
-        const result = await store.pushAsset({
-          session_id,
-          title,
-          format,
-          bytes,
-          up,
-          description,
-          artifact_id,
-          session_title,
-        });
-        liveBus?.broadcast(artifactEvent(result));
-        const { artifact, created } = result;
-        const deep_link = `${baseUrl}${sessionPath(session_id)}`;
+        const stored = await storeAsset({ store, liveBus, baseUrl }, push, bytes);
+        if (!stored.ok) return toolError(stored.message);
+        const { result: { artifact, created }, result, deep_link } = stored;
         const ch = channelSummary(result);
         const text = `${created ? "Pushed" : "Replaced"} asset artifact ${artifact.artifact_id} in session ${session_id}.${ch.text} Deep link: ${deep_link}`;
         return {
@@ -1344,6 +1348,7 @@ export async function handleMcpRequest(
   req: Request,
   store: ArtifactStore,
   baseUrl: string,
+  uploads: UploadLinks,
   mediaSizeCap: number = DEFAULT_MEDIA_SIZE_CAP,
   liveBus?: LiveBus,
   generation?: GenerationOptions,
@@ -1544,7 +1549,7 @@ export async function handleMcpRequest(
   );
 
   registerPushUiTool(server, store, baseUrl, liveBus);
-  registerPushAssetTool(server, store, baseUrl, mediaSizeCap, liveBus);
+  registerPushAssetTool(server, store, baseUrl, mediaSizeCap, liveBus, uploads);
   registerPushSceneTool(server, store, baseUrl, liveBus, renderScene !== undefined, mediaSizeCap);
   if (renderScene) registerRenderSceneTool(server, store, renderScene);
 

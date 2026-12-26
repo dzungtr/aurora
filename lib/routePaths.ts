@@ -9,6 +9,9 @@ export const SESSION_ROUTE_PREFIX = "/s";
 /** Feed namespace (spec #98 M1, ADR-0011): `/feed`, `/feed/<sid>`, `/feed/<sid>/<aid>`. Browser-only; MCP deep links stay on `/s/`. */
 export const FEED_ROUTE_PREFIX = "/feed";
 
+/** Where a file is sent to an upload link (spec #149, D2): `/upload/<token>`. */
+export const UPLOAD_PREFIX = "/upload";
+
 /** Session page path: `/s/<sid>`. */
 export function sessionPath(sessionId: string): string {
   return `${SESSION_ROUTE_PREFIX}/${encodeURIComponent(sessionId)}`;

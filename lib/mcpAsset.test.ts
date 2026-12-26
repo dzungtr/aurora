@@ -207,10 +207,9 @@ describe("push_asset", () => {
     expect((await stored.arrayBuffer()).byteLength).toBe(glb().length);
   });
 
-  it("refuses a missing, doubled or relative source, and up on an .hdr", async () => {
+  it("refuses an empty, doubled or relative source, and up on an .hdr", async () => {
     const args = { session_id: sid("source"), title: "t", format: "glb" };
     for (const [extra, expected] of [
-      [{}, /source is required/],
       [{ source: {} }, /exactly one of path or url/],
       [{ source: { path: "/a", url: "http://a" } }, /exactly one of path or url/],
       [{ source: { path: "a.glb" } }, /absolute/],
