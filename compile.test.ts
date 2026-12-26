@@ -78,7 +78,7 @@ describe("compiled binary UI", () => {
   });
 });
 
-// The binary runs from an empty folder, so the worker and the engine come out of it.
+// The binary runs from an empty folder, so the build process and the engine come out of it.
 describe("compiled binary Sculta", () => {
   it("builds a model and serves its licence", async () => {
     const source = join(dir, "model.sculta");

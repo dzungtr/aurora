@@ -14,7 +14,9 @@ export const SCULTA_MEMORY_CAP = 1024 ** 3;
 /** Recorded with each model. package.json pins it exactly. */
 export const SCULTA_VERSION: string = pkg.dependencies["sculta-3d"];
 
-export type ScultaBuild = { ok: true; glb: Uint8Array; version: string } | { ok: false; message: string };
+/** `fromSculta` marks a message of Sculta's own, which can quote the source. */
+export type ScultaFailure = { ok: false; message: string; fromSculta?: boolean };
+export type ScultaBuild = { ok: true; glb: Uint8Array; version: string } | ScultaFailure;
 
 // A compiled binary is its own entry point; from source Bun has to be given it.
 const COMMAND = import.meta.url.includes("/$bunfs/")
@@ -55,6 +57,8 @@ async function runBuild(
   const answer = Promise.withResolvers<ScultaBuild>();
   const fail = (message: string) => answer.resolve({ ok: false, message });
   const child = Bun.spawn(COMMAND, {
+    // Bun loads the .env of the working directory, whatever `env` says.
+    cwd: "/",
     // Nothing of aurora's environment, which holds its API keys.
     env: { NODE_ENV: "production" },
     stdin: "ignore",

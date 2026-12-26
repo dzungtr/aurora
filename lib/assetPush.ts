@@ -47,7 +47,7 @@ async function prepare({ sizeCap, buildLimitMs, readByAurora }: AssetPushDeps, f
     return { ok: false, message: "Sculta source must be UTF-8 text." };
   }
   const build = await buildSculta(source, { limitMs: buildLimitMs, sizeCap });
-  if (!build.ok) return readByAurora ? { ok: false, message: withoutSourceText(build.message) } : build;
+  if (!build.ok) return readByAurora ? { ok: false, message: withoutSourceText(build) } : build;
   return { ok: true, file: { format: "glb", bytes: build.glb, sculta: { source: bytes, version: build.version } } };
 }
 

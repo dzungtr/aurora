@@ -175,11 +175,12 @@ describe("push_asset with Sculta source", () => {
   });
 
   it.each([
-    ["an identifier", "API_KEY=sk-SECRET\n", "line 1: unknown identifier '…'"],
-    ["a string", "a = box(1,1,1) 'SECRET' 'x'\n", "line 1: unexpected string '…'"],
-    ["a function name", "SECRET(1)\n", "line 1: …(): unknown function '…'"],
-    ["an operation name", "a = box(1,1,1) | SECRET(1)\n", "line 1: | …(): unknown pipeline op '…'"],
-    ["part names", 'SECRET = box(1,1,1)\ndel("gone")\n', "(existing parts: …)"],
+    ["an identifier", "API_KEY=sk-SECRET\n", "line 1: unknown identifier."],
+    ["a string", "a = box(1,1,1) 'SECRET' 'x'\n", "line 1: unexpected string."],
+    ["a function name", "SECRET(1)\n", "line 1: unknown function."],
+    ["an operation name", "a = box(1,1,1) | SECRET(1)\n", "line 1: unknown pipeline op."],
+    ["part names", 'SECRET = box(1,1,1)\ndel("gone")\n', "line 2: unknown part."],
+    ["a fix: hint's copy of the line", "SECRETA = box(1,1,1) | fillet(5)  # SECRETB\n", "line 1: unknown pipeline op."],
   ])("quotes no %s from a file it read itself", async (_, source, message) => {
     for (const from of [{ path: onDisk(source).path }, { url: `data:text/plain,${encodeURIComponent(source)}` }]) {
       const { res, text } = await push(ONE_PART, { source: from });

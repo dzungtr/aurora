@@ -1,17 +1,38 @@
 /**
- * Sculta's errors quote the source. For a file aurora read itself (a path or
- * url), that would hand its contents to a caller who may not be able to read it,
- * so the quoted parts are masked. Pure, and linear in the message.
+ * Sculta's errors quote the source, in places such as a "fix:" hint that repeats
+ * a whole line. For a file aurora read itself (a path or url), that would hand
+ * its contents to a caller who may not be able to read it, so nothing of
+ * Sculta's text is passed on: only the line number and a phrase written here.
  */
-export function withoutSourceText(message: string): string {
-  // First quote to last, so that a quote inside the quoted text ends nothing.
-  const quotes = [message.indexOf("'"), message.indexOf('"')].filter((i) => i >= 0);
-  const first = quotes.length > 0 ? Math.min(...quotes) : -1;
-  const last = Math.max(message.lastIndexOf("'"), message.lastIndexOf('"'));
-  let out = first < 0 ? message : `${message.slice(0, first)}'…'${last > first ? message.slice(last + 1) : ""}`;
-  // An unknown function's name is also printed unquoted, before "():".
-  if (out.includes("unknown ")) out = out.replace(/^(line \d+: (?:\| )?)[A-Za-z_]\w*\(\)/, "$1…()");
-  const parts = out.indexOf("existing parts: ");
-  if (parts >= 0) out = `${out.slice(0, parts)}existing parts: …)`;
-  return `${out} (Text copied from the source is left out for a path or url source; send it to an upload link to see Sculta's full message.)`;
+import type { ScultaFailure } from "./scultaBuilder";
+
+const KINDS = [
+  "unknown identifier",
+  "unknown function",
+  "unknown pipeline op",
+  "unknown keyword argument",
+  "unknown part",
+  "unknown unit",
+  "unexpected character",
+  "unexpected string",
+  "unexpected identifier",
+  "unexpected",
+  "expected",
+  "filesystem import disabled",
+  "cannot export empty scene",
+  "invariant violation",
+  "out of range",
+];
+
+export function withoutSourceText({ message, fromSculta }: ScultaFailure): string {
+  if (!fromSculta) return message; // aurora's own words, which quote nothing
+  const line = /^line \d+: /.exec(message)?.[0] ?? "";
+  // The kind stated first: anything later may be text from the source.
+  let kind = "the build failed";
+  let at = Infinity;
+  for (const candidate of KINDS) {
+    const index = message.indexOf(candidate);
+    if (index >= 0 && index < at) [kind, at] = [candidate, index];
+  }
+  return `${line}${kind}. (The rest of Sculta's message is left out for a path or url source, since it can quote the file; send the source to an upload link to see all of it.)`;
 }

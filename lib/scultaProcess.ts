@@ -25,10 +25,11 @@ export function runScultaBuild(): void {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      process.send!({
-        ok: false,
-        message: err instanceof WebAssembly.RuntimeError ? `Sculta's engine crashed (${message}). Simplify the model.` : message,
-      });
+      process.send!(
+        err instanceof WebAssembly.RuntimeError
+          ? { ok: false, message: `Sculta's engine crashed (${message}). Simplify the model.` }
+          : { ok: false, message, fromSculta: true }
+      );
     }
   });
 }
