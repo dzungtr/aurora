@@ -130,7 +130,7 @@ function plyProblem(data: Buffer): string | null {
 
 function hdrProblem(data: Buffer): string | null {
   const header = data.toString("latin1", 0, 65536);
-  if (/^#\?\S+/.test(header) && /^\s*FORMAT=32-bit_rle_rgbe\s*$/m.test(header) && /^\s*-Y\s+\d+\s+\+X\s+\d+/m.test(header)) {
+  if (/^#\?\S+/.test(header) && /^[ \t]*FORMAT=32-bit_rle_rgbe[ \t]*$/m.test(header) && /^[ \t]*-Y[ \t]+\d+[ \t]+\+X[ \t]+\d+/m.test(header)) {
     return null;
   }
   return notA("hdr", "it has no Radiance RGBE header");

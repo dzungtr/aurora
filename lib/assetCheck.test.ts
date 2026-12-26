@@ -68,4 +68,17 @@ describe("checkAsset", () => {
   it("refuses data: URIs, which the scene page cannot fetch", () => {
     expect(why("glb", gltf({ buffers: [{ uri: "data:application/octet-stream;base64,AAAA", byteLength: 3 }] }))).toContain("data:");
   });
+
+  it("accepts an .hdr header with CRLF line ends", () => {
+    const crlf = Buffer.from(hdr().toString("latin1").replaceAll("\n", "\r\n"), "latin1");
+    expect(why("hdr", crlf)).toBe("ok");
+  });
+
+  it("answers quickly for an .hdr header of blank lines", () => {
+    for (const blank of ["\n", "\r\n", " \n"]) {
+      const started = performance.now();
+      expect(why("hdr", Buffer.from(`#?RADIANCE\n${blank.repeat(65536)}`))).not.toBe("ok");
+      expect(performance.now() - started).toBeLessThan(200);
+    }
+  });
 });
