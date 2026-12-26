@@ -248,6 +248,7 @@ describe("a scene follows its assets", () => {
     expect(gone.status).toBe(404);
     // Without this the origin-less scene page cannot tell 404 from a network failure.
     expect(gone.headers.get("access-control-allow-origin")).toBe("null");
+    expect(gone.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
     expect((await asChrome(urls.skin!)).status).toBe(404);
   });
 

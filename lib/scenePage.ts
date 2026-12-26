@@ -44,6 +44,22 @@ export function scenePageHeaders(origins: string[]): Record<string, string> {
   };
 }
 
+/**
+ * The headers of a scene asset's response, or of the 404 for a gone one. A
+ * scene can navigate to an asset, and an SVG runs script, so it is sandboxed
+ * and kept off the network. CORS lets the origin-less scene page read it.
+ */
+export function sceneAssetHeaders(mime?: string): Record<string, string> {
+  return {
+    ...(mime === undefined ? {} : { "content-type": mime }),
+    "access-control-allow-origin": "null",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; sandbox",
+    "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
+  };
+}
+
 const escapeAttribute = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 

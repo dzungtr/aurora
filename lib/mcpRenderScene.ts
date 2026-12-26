@@ -2,7 +2,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { ArtifactStore } from "./artifactStore";
-import { ASSET_MIME, isModelFormat } from "./assetCheck";
+import { isModelFormat } from "./assetCheck";
 import { MODEL_ASSET_NAME, modelViewerSource } from "./modelViewerSource";
 import {
   SCENE_RENDER_LIMIT_MS,
@@ -49,22 +49,27 @@ async function renderTarget(store: ArtifactStore, sessionId: string, artifactId:
   if (artifact?.meta.type === "scene") {
     const declared = artifact.meta.assets;
     if (!declared) return { code: artifact.content };
-    const files = Object.entries(declared).map(async ([name, id]) => [name, await store.sceneAsset(sessionId, id)]);
-    return { code: artifact.content, assets: Object.fromEntries(await Promise.all(files)) };
+    const assets = async () => {
+      const files = Object.entries(declared).map(async ([name, id]) => [name, await store.sceneAsset(sessionId, id)]);
+      return Object.fromEntries(await Promise.all(files));
+    };
+    return { code: artifact.content, assets };
   }
   if (artifact?.meta.type !== "asset") return { refusal: `No scene or model ${artifactId} in session ${sessionId}.` };
-  const file = await store.assetFile(sessionId, artifactId);
-  if (!file) return { refusal: `The file of asset ${artifactId} is missing. Push it again with push_asset.` };
-  if (!isModelFormat(file.format)) {
+  const { format, up } = artifact.meta;
+  if (!format || (await store.blobPath(sessionId, artifactId)) === null) {
+    return { refusal: `The file of asset ${artifactId} is missing. Push it again with push_asset.` };
+  }
+  if (!isModelFormat(format)) {
     return {
       refusal:
-        `Asset ${artifactId} is an .${file.format} lighting file, which shows nothing on its own. ` +
+        `Asset ${artifactId} is an .${format} lighting file, which shows nothing on its own. ` +
         "Load it in a scene, named in push_scene's assets, and render that scene.",
     };
   }
   return {
-    code: modelViewerSource(file.format, artifact.meta.up ?? "y"),
-    assets: { [MODEL_ASSET_NAME]: { mime: ASSET_MIME[file.format], bytes: file.bytes } },
+    code: modelViewerSource(format, up ?? "y"),
+    assets: async () => ({ [MODEL_ASSET_NAME]: await store.sceneAsset(sessionId, artifactId) }),
   };
 }
 

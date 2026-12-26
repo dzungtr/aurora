@@ -19,6 +19,7 @@ import {
   SCENE_PROBE_REDIRECT_PATH,
 } from "./lib/routePaths";
 import {
+  sceneAssetHeaders,
   SCENE_CONNECTION_ALLOWLIST,
   scenePageHeaders,
   SCENE_REFUSAL_HTML,
@@ -330,21 +331,8 @@ export function createServer(port: number, options: ServerOptions = {}) {
           }
           try {
             const file = await artifactStore.sceneAsset(sid, aid);
-            // Readable by the origin-less scene page, so that it can name what is gone.
-            if (!file) {
-              return Response.json({ error: "Not found" }, { status: 404, headers: { "access-control-allow-origin": "null" } });
-            }
-            return new Response(new Uint8Array(file.bytes), {
-              headers: {
-                "content-type": file.mime,
-                "access-control-allow-origin": "null",
-                "cache-control": "no-store",
-                "x-content-type-options": "nosniff",
-                // A scene frame may navigate here (ADR-0014).
-                "content-security-policy": "default-src 'none'; sandbox",
-                "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
-              },
-            });
+            if (!file) return Response.json({ error: "Not found" }, { status: 404, headers: sceneAssetHeaders() });
+            return new Response(new Uint8Array(file.bytes), { headers: sceneAssetHeaders(file.mime) });
           } catch (err) {
             return handleError(err);
           }

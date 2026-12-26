@@ -16,7 +16,14 @@ import { inflateSync } from "node:zlib";
 import puppeteer from "puppeteer-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { connectBrowser, createSceneRenderer, InvalidTimesError, type SceneCamera } from "./sceneRenderer";
+import {
+  connectBrowser,
+  createSceneRenderer,
+  InvalidTimesError,
+  SCENE_RENDER_ORIGIN,
+  sceneFile,
+  type SceneCamera,
+} from "./sceneRenderer";
 import { createServer } from "../server";
 import { ArtifactStore } from "./artifactStore";
 import type { AssetFormat } from "./assetCheck";
@@ -913,6 +920,70 @@ export default async function ({ width, height, assets }) {
     const gone = await renderStill("scene-asset-gone", scene.artifact_id);
     expect(gone.text).toStartWith("Status: error\n- while loading: The asset \"ship\" is missing");
     expect(gone.still).toBeUndefined();
+  }, 60_000);
+
+  it("keeps a scripted .svg asset off the network, navigated to or not", async () => {
+    // WebRTC over TCP, which reaches this process from any Docker setup.
+    let connections = 0;
+    const turn = Bun.listen({ hostname: "0.0.0.0", port: 0, socket: { open: () => void connections++, data() {} } });
+    const svg = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg"><script>
+      const peer = new RTCPeerConnection({ iceServers: [
+        { urls: "turn:host.docker.internal:${turn.port}?transport=tcp", username: "a", credential: "b" },
+      ] });
+      peer.createDataChannel("x");
+      peer.createOffer().then((offer) => peer.setLocalDescription(offer));
+    </script></svg>`);
+    const assets = { leak: { mime: "image/svg+xml", bytes: svg } };
+    const assetUrl = `${SCENE_RENDER_ORIGIN}/scene/assets/render/leak`;
+
+    /** Open the asset as a document, answered by `answer`, and count what leaves it. */
+    const navigate = async (answer: () => Promise<Response>) => {
+      const browser = await connectBrowser(url!);
+      const context = await browser.createBrowserContext();
+      try {
+        const page = await context.newPage();
+        await page.setRequestInterception(true);
+        page.on("request", async (request) => {
+          const file = await answer();
+          await request.respond({ status: file.status, headers: file.headers.toJSON(), body: await file.text() });
+        });
+        connections = 0;
+        await page.goto(assetUrl);
+        await Bun.sleep(1500);
+        return connections;
+      } finally {
+        await context.close();
+        await browser.disconnect();
+      }
+    };
+
+    try {
+      // Without the headers it does get out, so the listener would see an escape.
+      const bare = async () => new Response(svg, { headers: { "content-type": "image/svg+xml" } });
+      expect(await navigate(bare)).toBeGreaterThan(0);
+      expect(await navigate(async () => (await sceneFile(assetUrl, "", assets))!)).toBe(0);
+
+      const { artifact: image } = await store.pushMedia({
+        session_id: "real",
+        title: "leak",
+        type: "image",
+        source: { base64: svg.toString("base64"), mime: "image/svg+xml" },
+      });
+      const { artifact: scene } = await store.pushScene({
+        session_id: "real",
+        title: "leaving",
+        assets: { leak: image.artifact_id },
+        code: `export default async function () {
+  location.href = '${assetUrl}';
+  await new Promise(() => {});
+}`,
+      });
+      connections = 0;
+      await client.callTool({ name: "render_scene", arguments: { session_id: "real", artifact_id: scene.artifact_id } });
+      expect(connections).toBe(0);
+    } finally {
+      turn.stop(true);
+    }
   }, 60_000);
 
   it("renders a 50 MiB .stl within the limit", async () => {

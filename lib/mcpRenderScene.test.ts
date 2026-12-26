@@ -231,9 +231,9 @@ const remove = (session_id: string, id: string) =>
   fetch(`${on.base}/api/preview/sessions/${session_id}/artifacts/${id}`, { method: "DELETE" });
 
 /** What reached the renderer for the last call, with each asset's bytes made comparable. */
-const delivered = () =>
+const delivered = async () =>
   Object.fromEntries(
-    Object.entries(seen.at(-1)!.request.assets!).map(([name, file]) => [
+    Object.entries(await seen.at(-1)!.request.assets!()).map(([name, file]) => [
       name,
       file && { mime: file.mime, bytes: Buffer.from(file.bytes).toString("base64") },
     ])
@@ -264,7 +264,7 @@ describe("render_scene of a model", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.code).toBe(modelViewerSource(format, up));
     expect(seen[0]!.request.camera).toBe("top");
-    expect(delivered()).toEqual({ model: file(mime, bytes) });
+    expect(await delivered()).toEqual({ model: file(mime, bytes) });
   });
 
   it("refuses an .hdr, saying how to use it, without rendering", async () => {
@@ -300,7 +300,7 @@ describe("render_scene of a scene with assets", () => {
     seen = [];
     expect((await call("render_scene", ref)).res.isError).toBeFalsy();
     expect(seen[0]!.code).toBe(SCENE);
-    expect(delivered()).toEqual({ ship: file("model/gltf-binary", glb()), skin: file("image/png", texture) });
+    expect(await delivered()).toEqual({ ship: file("model/gltf-binary", glb()), skin: file("image/png", texture) });
   });
 
   it("declares a deleted asset as gone, so that the scene reports it", async () => {
@@ -312,6 +312,6 @@ describe("render_scene of a scene with assets", () => {
     const { res, text } = await call("render_scene", ref);
     expect(res.isError).toBeFalsy();
     expect(text).toContain('The asset "ship" is missing');
-    expect(delivered()).toEqual({ ship: null });
+    expect(await delivered()).toEqual({ ship: null });
   });
 });
