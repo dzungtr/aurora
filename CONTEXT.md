@@ -7,7 +7,7 @@ Single-instance artifact host for TUI coding agents. Agents push artifacts over 
 ### Artifacts & sessions
 
 **Artifact**:
-One pushed item — markdown report, mermaid diagram, chart, UI artifact, scene, image, audio, or video — stored as an immutable snapshot.
+One pushed item — markdown report, mermaid diagram, chart, UI artifact, scene, asset, image, audio, or video — stored as an immutable snapshot.
 _Avoid_: page, document, file
 
 **Session**:
@@ -63,8 +63,16 @@ _Avoid_: diff, delta, partial update
 An artifact whose snapshot is an agent-written Three.js module, shown live in a sandbox on aurora's clock (ADR-0014).
 _Avoid_: 3D video, animation, model
 
+**Asset**:
+An artifact whose snapshot is a 3D model or lighting file. It can be opened by itself, and scenes in the same session can use it (ADR-0015).
+_Avoid_: attachment, resource, upload
+
+**Sculta model**:
+An asset pushed as Sculta source, which aurora builds into a viewable model; reading it returns the source.
+_Avoid_: script, CAD file
+
 **Still**:
-One image of a scene at a chosen time, returned to the agent and never stored.
+One image of a scene at a chosen time, or of a model asset, returned to the agent and never stored.
 _Avoid_: screenshot, frame, thumbnail
 
 ### Reading briefing
@@ -118,7 +126,7 @@ The contract that `list_artifacts` returns type/mime/size per artifact so the mo
 _Avoid_: content negotiation, transcoding
 
 **Type-mapped response**:
-`read_artifact`'s per-type output: markdown → full text; mermaid/chart/ui/scene → capped text with offset continuation; image → MCP image content block; audio/video → unsupported-type message, bytes never cross MCP.
+`read_artifact`'s per-type output: markdown → full text; mermaid/chart/ui/scene → capped text with offset continuation, and a scene also gets its asset names and ids in a second block; image → MCP image content block; audio/video → unsupported-type message, bytes never cross MCP; asset → facts about it, or the source of a Sculta model.
 _Avoid_: raw download, blob response
 
 ### Search
