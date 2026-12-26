@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import puppeteer from "puppeteer-core";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { connectBrowser, createSceneRenderer, InvalidTimesError, type SceneCamera } from "./sceneRenderer";
 import { createServer } from "../server";
 import { ArtifactStore } from "./artifactStore";
@@ -764,5 +766,163 @@ export default async function ({ assets }) {
     } finally {
       custom = undefined;
     }
+  }, 60_000);
+});
+
+/** A closed, bumpy ball of `triangles` triangles as a binary .stl, radius about 1. */
+function ballStl(triangles: number): Buffer {
+  const around = 1024;
+  const out = Buffer.alloc(84 + 50 * triangles);
+  out.writeUInt32LE(triangles, 80);
+  const rows = Math.ceil(triangles / (2 * around));
+  const point = (column: number, row: number) => {
+    const [u, v] = [(column / around) * 2 * Math.PI, (row / rows) * Math.PI];
+    const radius = 1 + 0.02 * Math.sin(40 * u) * Math.sin(40 * v);
+    return [radius * Math.sin(v) * Math.cos(u), radius * Math.cos(v), radius * Math.sin(v) * Math.sin(u)];
+  };
+  for (let i = 0; i < triangles; i++) {
+    const [column, row] = [Math.floor(i / 2) % around, Math.floor(i / 2 / around)];
+    const corners =
+      i % 2 === 0
+        ? [point(column, row), point(column + 1, row), point(column, row + 1)]
+        : [point(column + 1, row), point(column + 1, row + 1), point(column, row + 1)];
+    corners.flat().forEach((n, at) => out.writeFloatLE(n, 84 + 50 * i + 12 + 4 * at));
+  }
+  return out;
+}
+
+// render_scene from the MCP call to the browser (spec #149, D9): the browser gets
+// every file over the debugging connection and needs no route to aurora.
+describe.skipIf(!url)("render_scene of models and of scenes with assets, in a real browser", () => {
+  const PORT = 5479;
+  let dir: string;
+  let aurora: ReturnType<typeof createServer>;
+  let store: ArtifactStore;
+  let client: Client;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "aurora-real-render-"));
+    aurora = createServer(PORT, { artifactsDir: dir, sceneRenderer: createSceneRenderer(url!), embedding: null });
+    store = new ArtifactStore(dir);
+    client = new Client({ name: "render-real-test", version: "0.0.1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${PORT}/mcp`)));
+  });
+
+  afterAll(async () => {
+    await client?.close();
+    aurora?.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const push = async (format: AssetFormat, bytes: Uint8Array, up?: "y" | "z") =>
+    (await store.pushAsset({ session_id: "real", title: format, format, bytes, up })).artifact.artifact_id;
+
+  async function renderStill(name: string, artifact_id: string, camera?: SceneCamera) {
+    const started = Date.now();
+    const res = await client.callTool({ name: "render_scene", arguments: { session_id: "real", artifact_id, camera, ...SIZE } });
+    const content = res.content as any[];
+    const still = content.find((c) => c.type === "image")?.data as string | undefined;
+    const ms = Date.now() - started;
+    console.log(`render_scene ${name}: ${content[0].text.split("\n")[0]}, ${ms} ms`);
+    expect(ms).toBeLessThan(20_000);
+    if (still && process.env.AURORA_TEST_STILLS_DIR) {
+      await Bun.write(`${process.env.AURORA_TEST_STILLS_DIR}/${name}.png`, Buffer.from(still, "base64"));
+    }
+    return { text: content[0].text as string, still: still! };
+  }
+
+  /** The size of everything that is not the background, and whether it is whole. */
+  function subject(still: string) {
+    const [r0, g0, b0] = [...pixels(still).at(0, 0)];
+    const found = find(still, (r, g, b) => Math.abs(r - r0!) + Math.abs(g - g0!) + Math.abs(b - b0!) > 12);
+    const image = pixels(still);
+    let [left, right, top, bottom] = [image.width, 0, image.height, 0];
+    for (let y = 0; y < image.height; y++) {
+      for (let x = 0; x < image.width; x++) {
+        const [r, g, b] = image.at(x, y);
+        if (Math.abs(r! - r0!) + Math.abs(g! - g0!) + Math.abs(b! - b0!) <= 12) continue;
+        [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
+      }
+    }
+    return { count: found.count, clipped: found.clipped, width: right - left, height: bottom - top };
+  }
+
+  // The tiny cube is 1 by 1 and 3 tall along z.
+  for (const [format, bytes] of [
+    ["glb", glb()],
+    ["stl", binaryStl()],
+    ["obj", obj()],
+    ["ply", ply()],
+  ] as const) {
+    it(`shows the whole .${format} from the front, side and top, standing upright with up z`, async () => {
+      const model = await push(format, bytes, "z");
+      for (const camera of ["front", "side", "top"] as const) {
+        const { text, still } = await renderStill(`${format}-z-${camera}`, model, camera);
+        expect(text).toBe("Status: ok");
+        const box = subject(still);
+        expect(box.count).toBeGreaterThan(2000);
+        expect(box.clipped).toBe(false);
+        if (camera === "top") expect(Math.abs(box.width - box.height)).toBeLessThan(10);
+        else expect(box.height).toBeGreaterThan(box.width * 2.5);
+      }
+    }, 90_000);
+  }
+
+  it("leaves a model lying along the view when up is y", async () => {
+    const model = await push("stl", binaryStl(), "y");
+    const { still } = await renderStill("stl-y-front", model, "front");
+    const box = subject(still);
+    expect(box.clipped).toBe(false);
+    expect(Math.abs(box.width - box.height)).toBeLessThan(10);
+  }, 60_000);
+
+  it("renders a scene's model and image texture, and names the model once it is deleted", async () => {
+    const ship = await push("glb", glb(onePixelColour(0, 255, 0)));
+    const { artifact: skin } = await store.pushMedia({
+      session_id: "real",
+      title: "skin",
+      type: "image",
+      source: { base64: onePixelColour(0, 0, 255).toString("base64"), mime: "image/png" },
+    });
+    const { artifact: scene } = await store.pushScene({
+      session_id: "real",
+      title: "both",
+      assets: { ship, skin: skin.artifact_id },
+      code: `import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+export default async function ({ width, height, assets }) {
+  const scene = new THREE.Scene();
+  const { scene: ship } = await new GLTFLoader().loadAsync(assets.ship);
+  ship.position.x = -1.5;
+  const map = await new THREE.TextureLoader().loadAsync(assets.skin);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), new THREE.MeshBasicMaterial({ map }));
+  wall.position.x = 1.5;
+  scene.add(ship, wall);
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.z = 8;
+  return { scene, camera };
+}`,
+    });
+    const both = await renderStill("scene-assets", scene.artifact_id);
+    expect(both.text).toBe("Status: ok");
+    expect(find(both.still, (r, g, b) => r < 40 && g > 220 && b < 40).count).toBeGreaterThan(1000);
+    expect(find(both.still, (r, g, b) => r < 40 && g < 40 && b > 220).count).toBeGreaterThan(1000);
+
+    await store.deleteArtifact("real", ship);
+    const gone = await renderStill("scene-asset-gone", scene.artifact_id);
+    expect(gone.text).toStartWith("Status: error\n- while loading: The asset \"ship\" is missing");
+    expect(gone.still).toBeUndefined();
+  }, 60_000);
+
+  it("renders a 50 MiB .stl within the limit", async () => {
+    const bytes = ballStl(Math.floor((50 * 1024 * 1024 - 84) / 50));
+    expect(bytes.length).toBeGreaterThan(50_000_000);
+    const model = await push("stl", bytes);
+    const { text, still } = await renderStill("stl-50mb", model);
+    expect(text).toBe("Status: ok");
+    const box = subject(still);
+    expect(box.count).toBeGreaterThan(20_000);
+    expect(box.clipped).toBe(false);
   }, 60_000);
 });

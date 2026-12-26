@@ -55,6 +55,48 @@ describe("sceneFile", () => {
   });
 });
 
+describe("sceneFile with assets", () => {
+  const bytes = new Uint8Array([0, 255, 128, 10]);
+  const assets = { ship: { mime: "model/stl", bytes }, "$café": null };
+  const at = (path: string) => sceneFile(`${SCENE_RENDER_ORIGIN}${path}`, "export default 1", assets);
+
+  /** The URLs the page is told to load. */
+  async function declared(): Promise<Record<string, string>> {
+    const html = await (await at("/scene/page"))!.text();
+    const content = html.match(/name="aurora-scene-assets" content="([^"]*)"/)![1]!;
+    return JSON.parse(content.replaceAll("&quot;", '"').replaceAll("&amp;", "&"));
+  }
+
+  it("declares each asset on a URL the page may connect to, and serves its bytes", async () => {
+    const urls = await declared();
+    expect(Object.keys(urls)).toEqual(["ship", "$café"]);
+    const policy = (await at("/scene/page"))!.headers.get("content-security-policy")!;
+    for (const url of Object.values(urls)) {
+      expect(url.startsWith(`${SCENE_RENDER_ORIGIN}/scene/assets/`)).toBe(true);
+    }
+    expect(policy).toContain(`${SCENE_RENDER_ORIGIN}/scene/assets/`);
+    const ship = (await sceneFile(urls.ship!, "x", assets))!;
+    expect(ship.status).toBe(200);
+    expect(ship.headers.get("content-type")).toBe("model/stl");
+    expect(ship.headers.get("access-control-allow-origin")).toBe("null");
+    expect(new Uint8Array(await ship.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("answers 404, readable by the page, for one that is gone", async () => {
+    // As the browser reports it, percent-encoded.
+    const gone = (await sceneFile(new URL((await declared())["$café"]!).href, "x", assets))!;
+    expect(gone.status).toBe(404);
+    expect(gone.headers.get("access-control-allow-origin")).toBe("null");
+  });
+
+  it("refuses what was not declared", async () => {
+    for (const path of ["/scene/assets/render/other", "/scene/assets/render/constructor", "/scene/assets/render/%"]) {
+      expect(await at(path)).toBeNull();
+    }
+    expect(await sceneFile(`${SCENE_RENDER_ORIGIN}/scene/assets/render/ship`, "x")).toBeNull();
+  });
+});
+
 describe("loadBrowserUrl", () => {
   it("is on only for an http:// URL", () => {
     expect(loadBrowserUrl({ AURORA_BROWSER_URL: "http://browser:9222" })).toBe("http://browser:9222");

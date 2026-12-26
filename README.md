@@ -88,7 +88,7 @@ The response gives the `artifact_id` and deep link, or why the file was refused 
 | `push_markdown` | Render a markdown document in the preview |
 | `push_mermaid` | Render a mermaid diagram |
 | `push_scene` | Show a Three.js scene live, run sandboxed with no network; viewing needs Chrome or Edge 152+ (syntax and imports checked on push, not rendered). `assets` names up to 8 assets or images of the session (50 MiB in total) for the code to load; replacing one updates the scene |
-| `render_scene` | Return stills of a stored scene, and its runtime errors, to the agent. Listed only when `AURORA_BROWSER_URL` is set |
+| `render_scene` | Return stills of a stored scene or model, and its runtime errors, to the agent. Listed only when `AURORA_BROWSER_URL` is set |
 | `push_chart` | Render an ECharts chart (typed contract — `chart_type` + data, not raw options) |
 | `push_image` | Push an image artifact (path, base64, or URL — snapshotted into aurora's store) |
 | `push_video` | Push a video artifact (same snapshot semantics) |
@@ -113,7 +113,7 @@ All artifacts are **immutable snapshots** copied into `~/.local/share/aurora/art
 
 #### Scene rendering
 
-With `AURORA_BROWSER_URL` set, agents get `render_scene`: stills of a scene at up to six times, plus runtime errors. `camera` picks the scene's own view (default), a fitted `front`, `side` or `top` view, or an exact `position` and `target`. Each call ends within 20 seconds, one render runs at a time, and stills are not stored. Aurora hands the scene files to the browser over the debugging connection, so the browser needs no route to aurora or the internet.
+With `AURORA_BROWSER_URL` set, agents get `render_scene`: stills of a scene at up to six times, plus runtime errors. It also renders a model asset (not an `hdr`) in the built-in viewer, and gives a scene the assets it declares. `camera` picks the scene's own view (default), a fitted `front`, `side` or `top` view, or an exact `position` and `target`. Each call ends within 20 seconds, one render runs at a time, and stills are not stored. Aurora hands the scene files to the browser over the debugging connection, so the browser needs no route to aurora or the internet.
 
 The Compose file has the browser as an optional service:
 

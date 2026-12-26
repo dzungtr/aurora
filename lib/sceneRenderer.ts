@@ -8,7 +8,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { CDP_MAX_MESSAGE_BYTES, CDP_MAX_TOTAL_BYTES, openCdpTransport, type CdpLimit } from "./cdpTransport";
-import { SCENE_LIB_PREFIX, SCENE_MODULE_PREFIX, SCENE_PAGE_PATH, scenePagePath } from "./routePaths";
+import { SCENE_ASSET_PREFIX, SCENE_LIB_PREFIX, SCENE_MODULE_PREFIX, SCENE_PAGE_PATH, scenePagePath } from "./routePaths";
 import { SCENE_MIN_CHROMIUM } from "./sceneBrowser";
 import { scenePageHeaders, scenePageHtml, sceneProbeResponse } from "./scenePage";
 import { threeLibraryFile } from "./threeLibrary";
@@ -35,6 +35,13 @@ export interface RenderRequest {
   camera?: SceneCamera;
   width: number;
   height: number;
+  /** What the code loads as `assets`, by name; null is one that is gone */
+  assets?: Record<string, RenderAsset | null>;
+}
+
+export interface RenderAsset {
+  mime: string;
+  bytes: Uint8Array;
 }
 
 export interface RenderError {
@@ -111,11 +118,25 @@ const script = (source: string, allowOrigin: "*" | "null") =>
     headers: { "content-type": "text/javascript; charset=utf-8", "access-control-allow-origin": allowOrigin },
   });
 
+const assetPath = (name: string) => `${SCENE_ASSET_PREFIX}/render/${encodeURIComponent(name)}`;
+
 /** What the rendering browser gets for a URL; null means the request is refused. */
-export async function sceneFile(url: string, code: string): Promise<Response | null> {
+export async function sceneFile(url: string, code: string, assets?: RenderRequest["assets"]): Promise<Response | null> {
   const { origin, pathname } = new URL(url);
   if (origin !== SCENE_RENDER_ORIGIN) return null;
-  if (pathname === SCENE_PAGE_PATH) return new Response(scenePageHtml(), { headers: scenePageHeaders([SCENE_RENDER_ORIGIN]) });
+  if (pathname === SCENE_PAGE_PATH) {
+    const urls =
+      assets && Object.fromEntries(Object.keys(assets).map((name) => [name, SCENE_RENDER_ORIGIN + assetPath(name)]));
+    return new Response(scenePageHtml(undefined, urls), { headers: scenePageHeaders([SCENE_RENDER_ORIGIN]) });
+  }
+  const asked = Object.entries(assets ?? {}).find(([name]) => assetPath(name) === pathname);
+  if (asked) {
+    const [, file] = asked;
+    // Readable by the origin-less scene page, so that it can name what is gone.
+    const headers = { "access-control-allow-origin": "null" };
+    if (!file) return new Response(null, { status: 404, headers });
+    return new Response(new Uint8Array(file.bytes), { headers: { ...headers, "content-type": file.mime } });
+  }
   if (pathname === MODULE_PATH) return script(code, "null");
   if (pathname.startsWith(SCENE_LIB_PREFIX)) {
     const source = threeLibraryFile(pathname.slice(SCENE_LIB_PREFIX.length));
@@ -247,7 +268,7 @@ const FORWARD_MESSAGES = `(() => {
 })();`;
 
 /** A fresh scene page, loaded as far as its first `ready` or `error`. */
-async function openScene(context: BrowserContext, code: string, { width, height, camera }: RenderRequest) {
+async function openScene(context: BrowserContext, code: string, { width, height, camera, assets }: RenderRequest) {
   const page = await context.newPage();
   const messages = createInbox();
   await page.setViewport({ width, height, deviceScaleFactor: 1 });
@@ -257,9 +278,10 @@ async function openScene(context: BrowserContext, code: string, { width, height,
   await page.setRequestInterception(true);
   page.on("request", async (request) => {
     try {
-      const file = await sceneFile(request.url(), code);
+      const file = await sceneFile(request.url(), code, assets);
       if (!file) return await request.abort();
-      await request.respond({ status: file.status, headers: file.headers.toJSON(), body: await file.text() });
+      const body = new Uint8Array(await file.arrayBuffer());
+      await request.respond({ status: file.status, headers: file.headers.toJSON(), body });
     } catch {
       // The page closed while the request was waiting.
     }
