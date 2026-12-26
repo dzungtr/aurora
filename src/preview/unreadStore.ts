@@ -17,7 +17,7 @@ export function applyArtifactEvent(
   evt: ArtifactEvent,
   viewingSessionId: string | null
 ): UnreadCounts {
-  if (evt.session_id === viewingSessionId) return counts;
+  if (evt.deleted || evt.session_id === viewingSessionId) return counts;
   return { ...counts, [evt.session_id]: (counts[evt.session_id] ?? 0) + 1 };
 }
 

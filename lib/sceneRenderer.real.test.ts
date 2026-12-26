@@ -597,7 +597,7 @@ describe.skipIf(!url)("the scene page with assets, in a real browser", () => {
   };
 
   /** Open an artifact's scene page as a viewer's browser does, and take a picture at t = 0. */
-  async function open(artifactId: string) {
+  async function open(artifactId: string, expected: Record<string, unknown> = { type: "ready" }) {
     const browser = await connectBrowser(url!);
     const context = await browser.createBrowserContext();
     try {
@@ -618,7 +618,8 @@ describe.skipIf(!url)("the scene page with assets, in a real browser", () => {
         throw new Error(`no ${types} message; got ${JSON.stringify(messages)}`);
       };
       const loaded = await next("ready", "error", "unsupported");
-      expect(loaded).toMatchObject({ type: "ready" });
+      expect(loaded).toMatchObject(expected);
+      if (loaded.type === "error") return "";
       await page.evaluate(`window.postMessage({ aurora: "scene", type: "time", t: 0 }, "*")`);
       expect(await next("drawn", "error")).toMatchObject({ type: "drawn" });
       return await page.screenshot({ encoding: "base64" });
@@ -674,6 +675,56 @@ describe.skipIf(!url)("the scene page with assets, in a real browser", () => {
     const artifact = await push("glb", glb(onePixelColour(0, 255, 0)), "z");
     const still = await open(artifact.artifact_id);
     expect(find(still, (r, g, b) => r < 40 && g > 220 && b < 40).count).toBeGreaterThan(2000);
+  }, 60_000);
+
+  it("shows a scene's own model and texture, follows a replacement, and names one that is gone", async () => {
+    const model = await push("glb", glb(onePixelColour(0, 255, 0)));
+    const skin = (bytes: Buffer, artifact_id?: string) =>
+      store.pushMedia({
+        session_id: "real",
+        title: "skin",
+        type: "image",
+        source: { base64: bytes.toString("base64"), mime: "image/png" },
+        artifact_id,
+      });
+    const picture = (await skin(onePixelColour(0, 0, 255))).artifact;
+    const { artifact: scene } = await store.pushScene({
+      session_id: "real",
+      title: "both",
+      assets: { ship: model.artifact_id, skin: picture.artifact_id },
+      code: `import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+export default async function ({ width, height, assets }) {
+  const scene = new THREE.Scene();
+  const { scene: ship } = await new GLTFLoader().loadAsync(assets.ship);
+  ship.position.x = -1.5;
+  const map = await new THREE.TextureLoader().loadAsync(assets.skin);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), new THREE.MeshBasicMaterial({ map }));
+  wall.position.x = 1.5;
+  scene.add(ship, wall);
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 100);
+  camera.position.z = 8;
+  return { scene, camera };
+}`,
+    });
+    const green = (r: number, g: number, b: number) => r < 40 && g > 220 && b < 40;
+    const blue = (r: number, g: number, b: number) => r < 40 && g < 40 && b > 220;
+    const red = (r: number, g: number, b: number) => r > 220 && g < 40 && b < 40;
+
+    seen = [];
+    const first = await open(scene.artifact_id);
+    expect(find(first, green).count).toBeGreaterThan(1000);
+    expect(find(first, blue).count).toBeGreaterThan(1000);
+    expect(seen.filter((entry) => entry.includes("/scene/assets/"))).toHaveLength(2);
+
+    await skin(onePixelColour(255, 0, 0), picture.artifact_id);
+    const second = await open(scene.artifact_id);
+    expect(find(second, red).count).toBeGreaterThan(1000);
+    expect(find(second, blue).count).toBe(0);
+
+    await store.deleteArtifact("real", model.artifact_id);
+    await open(scene.artifact_id, { type: "error", message: expect.stringContaining('The asset "ship" is missing') });
   }, 60_000);
 
   it("loads lighting and a model, and still cannot reach aurora's API or anywhere else", async () => {

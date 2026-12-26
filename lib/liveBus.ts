@@ -6,6 +6,8 @@ export interface ArtifactEvent {
   event: "pushed" | "updated";
   session_id: string;
   artifact_id: string;
+  /** The artifact is gone. Sent only when scenes use it, so that they reload. */
+  deleted?: true;
 }
 
 export function artifactEvent(result: { session: { session_id: string }; artifact: { artifact_id: string }; created: boolean }): ArtifactEvent {

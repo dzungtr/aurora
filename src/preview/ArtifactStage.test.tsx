@@ -131,3 +131,11 @@ describe("ArtifactStage asset", () => {
     expect(out).toContain("2.0 KiB");
   });
 });
+
+describe("ArtifactStage for a scene with assets", () => {
+  test("is the same sandboxed scene viewer", () => {
+    const out = html({ ...make("scene", ""), assets: { ship: "m1" } }, "card");
+    expect(out).toContain('sandbox="allow-scripts"');
+    expect(out).toContain("/scene/page?module=");
+  });
+});

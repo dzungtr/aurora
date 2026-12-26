@@ -26,7 +26,7 @@ import {
   sceneProbeResponse,
 } from "./lib/scenePage";
 import { canRunScenes } from "./lib/sceneBrowser";
-import { ASSET_MIME, isModelFormat } from "./lib/assetCheck";
+import { isModelFormat } from "./lib/assetCheck";
 import { MODEL_ASSET_NAME, modelViewerSource } from "./lib/modelViewerSource";
 import { threeLibraryFile } from "./lib/threeLibrary";
 import { createSceneRenderer, loadBrowserUrl, type SceneRenderer } from "./lib/sceneRenderer";
@@ -76,13 +76,21 @@ function pageHeaders(req: Request): Record<string, string> {
 }
 
 /**
- * What the scene page must load for a module (spec #149, H2): a model asset's
- * viewer loads that one asset.
+ * What the scene page must load for a module (spec #149, H2): a scene the assets
+ * it declares, a model asset's viewer that one asset. A declared asset that is
+ * gone keeps its URL, which answers 404, so that the page can name it.
  */
 async function moduleAssets(store: ArtifactStore, modulePath: string): Promise<Record<string, string> | undefined> {
   const [sid = "", aid = ""] = modulePath.slice(SCENE_MODULE_PREFIX.length + 1).split("/");
   try {
     const meta = await store.getArtifactMeta(sid, aid);
+    if (meta?.type === "scene" && meta.assets) {
+      const urls = Object.entries(meta.assets).map(async ([name, id]) => {
+        const version = (await store.getArtifactMeta(sid, id))?.updated_at ?? "gone";
+        return [name, tokened(sceneAssetPath(sid, id, version))];
+      });
+      return Object.fromEntries(await Promise.all(urls));
+    }
     if (meta?.type !== "asset" || !isModelFormat(meta.format)) return undefined;
     return { [MODEL_ASSET_NAME]: tokened(sceneAssetPath(sid, aid, meta.updated_at)) };
   } catch {
@@ -313,11 +321,14 @@ export function createServer(port: number, options: ServerOptions = {}) {
             return errorResponse(403, "Forbidden");
           }
           try {
-            const file = await artifactStore.assetFile(sid, aid);
-            if (!file) return errorResponse(404, "Not found");
+            const file = await artifactStore.sceneAsset(sid, aid);
+            // Readable by the origin-less scene page, so that it can name what is gone.
+            if (!file) {
+              return Response.json({ error: "Not found" }, { status: 404, headers: { "access-control-allow-origin": "null" } });
+            }
             return new Response(new Uint8Array(file.bytes), {
               headers: {
-                "content-type": ASSET_MIME[file.format],
+                "content-type": file.mime,
                 "access-control-allow-origin": "null",
                 "cache-control": "no-store",
                 "x-content-type-options": "nosniff",
@@ -435,6 +446,8 @@ export function createServer(port: number, options: ServerOptions = {}) {
         async DELETE(req) {
           const { sid, aid } = (req as any).params ?? {};
           try {
+            validateId(sid);
+            const used = (await artifactStore.scenesUsing(sid, aid)).length > 0;
             const deleted = await artifactStore.deleteArtifact(sid, aid);
             if (!deleted) return errorResponse(404, "Not found");
             // The delete never waits on the indexer queue, which can be parked on an
@@ -447,6 +460,8 @@ export function createServer(port: number, options: ServerOptions = {}) {
               console.error(`search index cleanup failed for ${sid}/${aid}:`, err);
             }
             void searchStack?.indexer.indexArtifact(sid, aid);
+            // Open scenes that use it reload, and then name what is missing.
+            if (used) liveBus.broadcast({ event: "updated", session_id: sid, artifact_id: aid, deleted: true });
             return Response.json({ ok: true });
           } catch (err) {
             return handleError(err);

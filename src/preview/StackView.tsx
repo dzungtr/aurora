@@ -22,6 +22,7 @@ import { useUnreadCounts } from "./unreadStore";
 import { useTheme } from "../lib/themeStore";
 import { typeMeta } from "./typeMeta";
 import { SESSION_ROUTE_PREFIX } from "../../lib/routePaths";
+import { deletePrompt } from "../../lib/sceneAssets";
 
 export { typeMeta };
 
@@ -92,7 +93,7 @@ export function StackView({ sessionId, artifactId }: StackViewProps) {
   };
 
   const removeArtifact = (id: string, title: string) => {
-    if (!confirm(`Delete artifact "${title}" from this session?`)) return;
+    if (!confirm(deletePrompt(artifacts ?? [], id, title))) return;
     void deleteArtifact(id);
   };
 

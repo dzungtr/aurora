@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { sceneModulePath, scenePagePath } from "../../lib/routePaths";
 import { SCENE_UNSUPPORTED_MESSAGE } from "../../lib/sceneBrowser";
 import type { Artifact } from "./previewApi";
+import { onArtifactEvent } from "./liveSocket";
 import { orbit, readSceneView, zoom, type SceneView } from "./sceneOrbit";
 
 interface SceneError {
@@ -18,10 +19,26 @@ interface SceneError {
 const KEY_TURN = Math.PI / 24;
 const KEY_ZOOM = 0.9;
 
-export function SceneViewer({ artifact }: { artifact: Artifact }) {
+export function SceneViewer({ artifact, events = onArtifactEvent }: { artifact: Artifact; events?: typeof onArtifactEvent }) {
   const src = scenePagePath(sceneModulePath(artifact.session_id, artifact.artifact_id, artifact.updated_at));
+  const reloads = useAssetChanges(artifact, events);
   // Keyed by URL: a re-pushed scene gets a fresh page, clock, camera and error state.
-  return <SceneFrame key={src} src={src} title={artifact.title} />;
+  return <SceneFrame key={`${src}#${reloads}`} src={src} title={artifact.title} />;
+}
+
+/** How often an asset of this scene has been replaced or deleted since it was opened (spec #149, D4). */
+function useAssetChanges({ session_id, assets }: Artifact, events: typeof onArtifactEvent): number {
+  const [changes, setChanges] = useState(0);
+  const used = Object.values(assets ?? {}).join("\n");
+  useEffect(() => {
+    if (!used) return;
+    const ids = used.split("\n");
+    const stop = events((event) => {
+      if (event.session_id === session_id && ids.includes(event.artifact_id)) setChanges((n) => n + 1);
+    });
+    return () => void stop();
+  }, [session_id, used, events]);
+  return changes;
 }
 
 function SceneFrame({ src, title }: { src: string; title: string }) {
