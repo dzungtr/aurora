@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { createServer } from "./server";
+import { runScultaBuild, SCULTA_BUILD_ARG } from "./lib/scultaProcess";
 
 const USAGE = "Usage: aurora [--port <port>]";
 
@@ -25,6 +25,12 @@ function parseArgs(argv: string[]) {
   return { port };
 }
 
-const { port } = parseArgs(process.argv);
-const server = createServer(port);
-console.log(`aurora listening at http://localhost:${server.port}`);
+if (process.argv[2] === SCULTA_BUILD_ARG) {
+  runScultaBuild();
+} else {
+  const { port } = parseArgs(process.argv);
+  // Loaded here, so that a Sculta build starts without the server.
+  const { createServer } = await import("./server");
+  const server = createServer(port);
+  console.log(`aurora listening at http://localhost:${server.port}`);
+}

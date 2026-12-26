@@ -3,9 +3,11 @@
 // script and runs it from an empty directory outside the repo.
 
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import pkg from "./package.json";
 
 const THREE_ROOT = dirname(dirname(Bun.resolveSync("three", import.meta.dir)));
@@ -74,4 +76,24 @@ describe("compiled binary UI", () => {
     const bundle = await (await fetch(new URL(script, base))).text();
     expect(bundle.match(/process\.env\b.{0,4}NODE_ENV/)?.[0]).toBeUndefined();
   });
+});
+
+// The binary runs from an empty folder, so the worker and the engine come out of it.
+describe("compiled binary Sculta", () => {
+  it("builds a model and serves its licence", async () => {
+    const source = join(dir, "model.sculta");
+    writeFileSync(source, "cube = box(1, 1, 1)\n");
+    const client = new Client({ name: "compile-test", version: "0.0.1" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+    const res = await client.callTool({
+      name: "push_asset",
+      arguments: { session_id: "compiled", title: "a cube", format: "sculta", source: { path: source } },
+    });
+    await client.close();
+    expect((res.content as any[])[0].text).toStartWith("Pushed asset artifact");
+    const { artifact_id } = res.structuredContent as { artifact_id: string };
+    const blob = await fetch(`${base}/api/preview/sessions/compiled/artifacts/${artifact_id}/blob`);
+    expect((await blob.text()).slice(0, 4)).toBe("glTF");
+    expect(await (await fetch(`${base}/licenses/sculta-3d`)).text()).toContain("GNU GENERAL PUBLIC LICENSE");
+  }, 30_000);
 });

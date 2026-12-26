@@ -85,6 +85,8 @@ export interface ArtifactMeta {
   description?: string;
   /** asset artifacts: the format of the stored file */
   format?: AssetFormat;
+  /** Sculta models: the version that built the file from the source stored beside it */
+  sculta_version?: string;
   /** model assets: which axis of the model points up, for the built-in viewer */
   up?: UpAxis;
   /** scene artifacts: the artifacts of its session that the code loads, name to artifact_id */
@@ -97,8 +99,10 @@ export interface PushAssetInput {
   session_id: string;
   title: string;
   format: AssetFormat;
-  /** The file, already through `checkAsset` */
+  /** The file: already through `checkAsset`, or built from `sculta.source` */
   bytes: Uint8Array;
+  /** Sculta models: the source exactly as pushed, and the version that built `bytes` */
+  sculta?: { source: Uint8Array; version: string };
   /** Model formats only */
   up?: UpAxis;
   description?: string;
@@ -188,6 +192,8 @@ export function sessionDir(baseDir: string, sessionId: string) {
 export function artifactDir(baseDir: string, sessionId: string, artifactId: string) {
   return join(sessionDir(baseDir, sessionId), "artifacts", artifactId);
 }
+
+const SCULTA_SOURCE_FILE = "source.sculta";
 
 export class ArtifactStore {
   readonly baseDir: string;
@@ -439,12 +445,15 @@ export class ArtifactStore {
       size: input.bytes.byteLength,
       format: input.format,
       ...(input.format === "hdr" ? {} : { up: input.up ?? "y" }),
+      ...(input.sculta ? { sculta_version: input.sculta.version } : {}),
       ...(input.description !== undefined ? { description: input.description } : {}),
     };
 
     await mkdir(dir, { recursive: true });
     // The file first, so that the new metadata is never read beside the old file.
     atomicWriteBufferSync(join(dir, "blob"), input.bytes);
+    if (input.sculta) atomicWriteBufferSync(join(dir, SCULTA_SOURCE_FILE), input.sculta.source);
+    else await rm(join(dir, SCULTA_SOURCE_FILE), { force: true });
     atomicWriteFileSync(join(dir, "meta.json"), JSON.stringify(artifact, null, 2));
 
     const pruned = await this.pruneChannel(input.session_id, now, artifactId);
@@ -461,6 +470,13 @@ export class ArtifactStore {
     if (meta?.type !== "asset" || !meta.format) return null;
     const path = await this.blobPath(sessionId, artifactId);
     return path === null ? null : { format: meta.format, bytes: await Bun.file(path).bytes() };
+  }
+
+  /** A Sculta model's source, or null when the artifact is not one. */
+  async scultaSource(sessionId: string, artifactId: string): Promise<string | null> {
+    const meta = await this.getArtifactMeta(sessionId, artifactId);
+    if (!meta?.sculta_version) return null;
+    return readFile(join(artifactDir(this.baseDir, sessionId, artifactId), SCULTA_SOURCE_FILE), "utf-8");
   }
 
   /**

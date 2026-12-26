@@ -17,6 +17,7 @@
         "react-markdown": "^10.1.0",
         "react-pdf": "^9.1.1",
         "remark-gfm": "^4.0.1",
+        "sculta-3d": "0.5.1",
         "three": "0.188.0",
         "zod": "^4.6.6",
       },
@@ -688,6 +689,8 @@
     "safer-buffer": ["safer-buffer@2.1.2", "", {}, "sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg=="],
 
     "scheduler": ["scheduler@0.27.0", "", {}, "sha512-eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q=="],
+
+    "sculta-3d": ["sculta-3d@0.5.1", "", { "bin": { "sculta": "bin/sculta.mjs", "sculta-3d": "bin/sculta.mjs", "sculta-mcp": "bin/sculta-mcp.mjs", "sculta-3d-mcp": "bin/sculta-mcp.mjs" } }, "sha512-ud03eDaYiVI3yuR0RHlCXDKaMzAHvAyg0gmbmPpnw/Nio4KRyXskFm5zpueK8ox/IC/yoA7J4IGtn43dh/p5Kw=="],
 
     "semver": ["semver@7.8.5", "", { "bin": { "semver": "bin/semver.js" } }, "sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA=="],
 

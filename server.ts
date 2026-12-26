@@ -30,6 +30,7 @@ import {
 import { canRunScenes } from "./lib/sceneBrowser";
 import { isModelFormat } from "./lib/assetCheck";
 import { createAssetUpload } from "./lib/assetUpload";
+import { SCULTA_LICENSE_PATH, SCULTA_LICENSE_TEXT } from "./lib/scultaLicense";
 import { PendingUploads, type UploadLinks } from "./lib/pendingUploads";
 import { MODEL_ASSET_NAME, modelViewerSource } from "./lib/modelViewerSource";
 import { threeLibraryFile } from "./lib/threeLibrary";
@@ -150,6 +151,8 @@ export interface ServerOptions {
   sceneRenderer?: SceneRenderer | null;
   /** Upload link injection point (tests control its clock and limit). */
   pendingUploads?: UploadLinks;
+  /** Time limit of a Sculta build (default 10 s; tests change it). */
+  scultaBuildLimitMs?: number;
 }
 
 /**
@@ -265,7 +268,7 @@ export function createServer(port: number, options: ServerOptions = {}) {
   const renderScene = options.sceneRenderer ?? (browserUrl ? createSceneRenderer(browserUrl) : undefined);
   // One per process too: a link made by one MCP request is used by a later upload.
   const uploads = options.pendingUploads ?? new PendingUploads();
-  const receiveUpload = createAssetUpload(artifactStore, uploads, options.mediaSizeCap ?? DEFAULT_MEDIA_SIZE_CAP, liveBus);
+  const receiveUpload = createAssetUpload(artifactStore, uploads, options.mediaSizeCap ?? DEFAULT_MEDIA_SIZE_CAP, liveBus, options.scultaBuildLimitMs);
   const externalPort = process.env.AURORA_PUBLIC_PORT ? Number(process.env.AURORA_PUBLIC_PORT) : port;
   const httpServer = Bun.serve({
     port,
@@ -338,6 +341,7 @@ export function createServer(port: number, options: ServerOptions = {}) {
           }
         },
       },
+      [SCULTA_LICENSE_PATH]: { GET: () => new Response(SCULTA_LICENSE_TEXT) },
       [`${UPLOAD_PREFIX}/:token`]: {
         PUT(req) {
           const { token } = (req as any).params ?? {};
@@ -347,7 +351,7 @@ export function createServer(port: number, options: ServerOptions = {}) {
       "/mcp": {
         async POST(req) {
           try {
-            return await handleMcpRequest(req, artifactStore, resolvePublicBaseUrl(externalPort, loadPublicUrl()), uploads, options.mediaSizeCap, liveBus, generation, searchStack?.search, renderScene);
+            return await handleMcpRequest(req, artifactStore, resolvePublicBaseUrl(externalPort, loadPublicUrl()), uploads, options.mediaSizeCap, liveBus, generation, searchStack?.search, renderScene, options.scultaBuildLimitMs);
           } catch (err) {
             console.error(err);
             return errorResponse(500, "MCP handler error");

@@ -3,8 +3,9 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import type { ArtifactMeta, ArtifactStore, ChannelOptions, MediaSource, PushResult } from "./artifactStore";
 import { DEFAULT_MEDIA_SIZE_CAP, readAssetSource } from "./artifactStore";
-import { ASSET_FORMATS } from "./assetCheck";
-import { storeAsset } from "./assetPush";
+import { PUSH_FORMATS, storeAsset } from "./assetPush";
+import { SCULTA_BUILD_LIMIT_MS, SCULTA_SOURCE_CAP } from "./scultaBuilder";
+import { SCULTA_REBUILD_COMMAND } from "./scultaRebuild";
 import type { UploadLinks } from "./pendingUploads";
 import {
   mapArtifactToContent,
@@ -738,10 +739,11 @@ function registerReadTools(server: McpServer, store: ArtifactStore, baseUrl: str
         }
         const payload = await readPayload(store, session_id, meta);
         const deep_link = `${baseUrl}${artifactPath(session_id, artifact_id)}`;
+        const usedBy = isSceneAssetType(meta.type) ? await store.scenesUsing(session_id, artifact_id) : undefined;
         const content = mapArtifactToContent(meta, payload, {
           offset,
           deepLink: deep_link,
-          usedBy: isSceneAssetType(meta.type) ? await store.scenesUsing(session_id, artifact_id) : undefined,
+          usedBy,
           blobUrl: `${baseUrl}/api/preview/sessions/${encodeURIComponent(session_id)}/artifacts/${encodeURIComponent(artifact_id)}/blob`,
         });
         // Some MCP clients surface only structuredContent and drop content[], so
@@ -749,7 +751,13 @@ function registerReadTools(server: McpServer, store: ArtifactStore, baseUrl: str
         const texts = content.flatMap((block) => (block.type === "text" ? [block.text] : []));
         // A scene's mirrored text stays its code alone; its assets are a field of their own.
         const assets = meta.type === "scene" ? meta.assets : undefined;
-        const text = assets ? texts.slice(0, 1) : texts;
+        // A Sculta model's likewise stays its source, so it can be copied back into Sculta.
+        const sculta = meta.sculta_version && {
+          version: meta.sculta_version,
+          rebuild_command: SCULTA_REBUILD_COMMAND,
+          ...(usedBy?.length ? { used_by: usedBy.map(({ artifact_id, title }) => ({ artifact_id, title })) } : {}),
+        };
+        const text = assets || sculta ? texts.slice(0, 1) : texts;
         return {
           content,
           structuredContent: {
@@ -762,6 +770,7 @@ function registerReadTools(server: McpServer, store: ArtifactStore, baseUrl: str
             deep_link,
             ...(text.length > 0 ? { text: text.join("\n") } : {}),
             ...(assets ? { assets } : {}),
+            ...(sculta ? { sculta } : {}),
           },
         };
       } catch (err) {
@@ -833,8 +842,8 @@ function searchText(response: SearchResponse, shown: number): string {
 }
 
 /**
- * Load the payload a read needs: audio/video/asset resolve to null so their bytes
- * never enter the process (spec #67 D4). Images are loaded whole because the
+ * Load the payload a read needs: audio, video and asset files resolve to null so
+ * their bytes never enter the process (a Sculta model reads as its source) (spec #67 D4). Images are loaded whole because the
  * decoded cap is enforced by the mapper, which names the blob URL instead of
  * shipping over-cap bytes.
  */
@@ -843,7 +852,11 @@ async function readPayload(
   sessionId: string,
   meta: ArtifactMeta
 ): Promise<ArtifactReadPayload> {
-  if (meta.type === "audio" || meta.type === "video" || meta.type === "asset") return null;
+  if (meta.type === "asset") {
+    const source = await store.scultaSource(sessionId, meta.artifact_id);
+    return source === null ? null : { text: source };
+  }
+  if (meta.type === "audio" || meta.type === "video") return null;
   if (meta.type === "image") {
     const blob = await store.blobPath(sessionId, meta.artifact_id);
     if (!blob) throw new Error(`Image artifact ${meta.artifact_id} has no snapshot blob on disk`);
@@ -1164,7 +1177,9 @@ const PUSH_ASSET_DESCRIPTION = (capMib: number) =>
   `The file is checked, then stored byte for byte: at most ${capMib} MiB, self-contained (no multi-file .gltf or .mtl, no Draco, Meshopt or KTX2 compression; a .glb keeps every buffer and image inside). ` +
   "If aurora can read the file, pass source: { path } (absolute, on aurora's machine) or { url } (fetched by aurora): returns a deep link and the artifact_id. " +
   "Otherwise (aurora in a container cannot see your files) leave source out: returns a one-time upload link, its expiry and a curl command. Run the command with your file's path; it prints the artifact_id and deep link, or why it failed. " +
-  "Push the same artifact_id to replace a model.";
+  "Push the same artifact_id to replace a model. " +
+  `format "sculta" takes Sculta source (UTF-8, at most ${SCULTA_SOURCE_CAP / 1024} KiB): aurora builds it once, in strict mode with every named part, within ${SCULTA_BUILD_LIMIT_MS / 1000} s, and shows the .glb. ` +
+  "load() and other file imports are not supported, and up is not accepted. A failed build returns Sculta's error and stores nothing: fix the source and send it again, to the same upload link if you used one. read_artifact returns the source.";
 
 function registerPushAssetTool(
   server: McpServer,
@@ -1172,17 +1187,18 @@ function registerPushAssetTool(
   baseUrl: string,
   sizeCap: number,
   liveBus: LiveBus | undefined,
-  uploads: UploadLinks
+  uploads: UploadLinks,
+  buildLimitMs?: number
 ) {
   server.registerTool(
     "push_asset",
     {
-      title: "Push 3D model or lighting file",
+      title: "Push 3D model, Sculta source or lighting file",
       description: PUSH_ASSET_DESCRIPTION(sizeCap / 1048576),
       inputSchema: {
         session_id: ID_SCHEMA.describe("Session id; agent-minted, unique per agent run"),
         title: z.string().min(1).describe("Human-visible artifact title"),
-        format: z.enum(ASSET_FORMATS).describe("The file's format"),
+        format: z.enum(PUSH_FORMATS).describe("The file's format; sculta is source that aurora builds into a model"),
         source: z
           .object({
             path: z.string().optional().describe("Absolute file path on aurora's machine"),
@@ -1193,7 +1209,7 @@ function registerPushAssetTool(
         up: z
           .enum(["y", "z"])
           .optional()
-          .describe('Which axis of the model points up in the viewer (default "y"; CAD exports are often "z"). Models only'),
+          .describe('Which axis of the model points up in the viewer (default "y"; CAD exports are often "z"). Models only, not sculta'),
         description: z.string().optional().describe("What the file holds; search finds an asset by its title and this"),
         artifact_id: OPTIONAL_ID_SCHEMA,
         session_title: SESSION_TITLE_SCHEMA,
@@ -1204,7 +1220,9 @@ function registerPushAssetTool(
         if (source && (source.path === undefined) === (source.url === undefined)) {
           return toolError("source needs exactly one of path or url.");
         }
-        if (format === "hdr" && up !== undefined) return toolError("up applies to models only; leave it out for hdr.");
+        if ((format === "hdr" || format === "sculta") && up !== undefined) {
+          return toolError(`up applies to pushed model files only; leave it out for ${format}.`);
+        }
         const push = { session_id, title, format, up, description, artifact_id, session_title };
         if (!source) {
           const { token, expiresAt } = uploads.create(push);
@@ -1223,7 +1241,7 @@ function registerPushAssetTool(
           source.path !== undefined ? { path: source.path } : { url: source.url! },
           sizeCap
         );
-        const stored = await storeAsset({ store, liveBus, baseUrl }, push, bytes);
+        const stored = await storeAsset({ store, liveBus, baseUrl, sizeCap, buildLimitMs }, push, bytes);
         if (!stored.ok) return toolError(stored.message);
         const { result: { artifact, created }, result, deep_link } = stored;
         const ch = channelSummary(result);
@@ -1349,7 +1367,8 @@ export async function handleMcpRequest(
   liveBus?: LiveBus,
   generation?: GenerationOptions,
   search?: ArtifactSearch,
-  renderScene?: SceneRenderer
+  renderScene?: SceneRenderer,
+  scultaBuildLimitMs?: number
 ) {
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
@@ -1545,7 +1564,7 @@ export async function handleMcpRequest(
   );
 
   registerPushUiTool(server, store, baseUrl, liveBus);
-  registerPushAssetTool(server, store, baseUrl, mediaSizeCap, liveBus, uploads);
+  registerPushAssetTool(server, store, baseUrl, mediaSizeCap, liveBus, uploads, scultaBuildLimitMs);
   registerPushSceneTool(server, store, baseUrl, liveBus, renderScene !== undefined, mediaSizeCap);
   if (renderScene) registerRenderSceneTool(server, store, renderScene);
 

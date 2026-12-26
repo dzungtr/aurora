@@ -4,12 +4,13 @@
  */
 import { randomBytes } from "node:crypto";
 import type { PushAssetInput } from "./artifactStore";
+import type { PushFormat } from "./assetPush";
 
 export const UPLOAD_TTL_MS = 10 * 60_000;
 export const MAX_PENDING_UPLOADS = 20;
 
 /** A push_asset call without its file. */
-export type PendingPush = Omit<PushAssetInput, "bytes">;
+export type PendingPush = Omit<PushAssetInput, "bytes" | "format" | "sculta"> & { format: PushFormat };
 
 /** What the MCP surface and the upload route use. */
 export type UploadLinks = Pick<PendingUploads, "create" | "find" | "complete">;

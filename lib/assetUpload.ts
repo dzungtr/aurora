@@ -25,7 +25,13 @@ async function readCapped(req: Request, cap: number): Promise<Uint8Array | numbe
   return Buffer.concat(chunks);
 }
 
-export function createAssetUpload(store: ArtifactStore, uploads: UploadLinks, cap: number, liveBus: LiveBus) {
+export function createAssetUpload(
+  store: ArtifactStore,
+  uploads: UploadLinks,
+  cap: number,
+  liveBus: LiveBus,
+  buildLimitMs?: number
+) {
   // One upload per link at a time, so a link stores one file and holds at most one in memory.
   const receiving = new Set<string>();
 
@@ -39,7 +45,7 @@ export function createAssetUpload(store: ArtifactStore, uploads: UploadLinks, ca
       if (typeof bytes === "number") {
         return refuse(413, new MediaSizeCapError(bytes, cap, "Nothing was stored.").message);
       }
-      const stored = await storeAsset({ store, liveBus, baseUrl }, push, bytes);
+      const stored = await storeAsset({ store, liveBus, baseUrl, sizeCap: cap, buildLimitMs }, push, bytes);
       // Only a stored file uses the link up, so a refused one can be fixed and sent again.
       if (!stored.ok) return refuse(422, stored.message);
       uploads.complete(token);
