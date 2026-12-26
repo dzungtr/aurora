@@ -1322,11 +1322,7 @@ function registerPushSceneTool(
         const text =
           `${created ? "Pushed" : "Replaced"} scene artifact ${artifact.artifact_id} in session ${session_id}. ` +
           "It has not been rendered: only syntax and imports were checked" +
-          (!canRender
-            ? ", and no visual check is available, so ask the human to look."
-            : artifact.assets
-              ? ". render_scene does not load assets yet, so ask the human to look."
-              : `. ${RENDER_NEXT_STEP}`) +
+          (canRender ? `. ${RENDER_NEXT_STEP}` : ", and no visual check is available, so ask the human to look.") +
           ` Deep link: ${deep_link}`;
         return {
           content: [{ type: "text" as const, text }],

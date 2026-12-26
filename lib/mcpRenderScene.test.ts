@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createServer } from "../server";
+import { ArtifactStore } from "./artifactStore";
+import type { AssetFormat } from "./assetCheck";
+import { modelViewerSource } from "./modelViewerSource";
+import { binaryStl, glb, hdr, obj, ply, png } from "./tinyAssets";
 import {
   BrowserUnavailableError,
   InvalidTimesError,
@@ -199,7 +203,7 @@ describe("render_scene", () => {
     expect(text).toContain("from 0 to 10");
   });
 
-  it("rejects bad input and anything that is not a stored scene, without rendering", async () => {
+  it("rejects bad input and anything that is not a scene or a model, without rendering", async () => {
     const ref = await pushed();
     const note = await call("push_markdown", { session_id: ref.session_id, title: "m", content: "hi" });
     seen = [];
@@ -216,5 +220,98 @@ describe("render_scene", () => {
       expect((await call("render_scene", args)).res.isError).toBe(true);
     }
     expect(seen).toEqual([]);
+  });
+});
+
+const pushAsset = async (session_id: string, format: AssetFormat, bytes: Uint8Array, up?: "y" | "z") =>
+  (await new ArtifactStore(on.artifactsDir).pushAsset({ session_id, title: format, format, bytes, up })).artifact
+    .artifact_id;
+
+const remove = (session_id: string, id: string) =>
+  fetch(`${on.base}/api/preview/sessions/${session_id}/artifacts/${id}`, { method: "DELETE" });
+
+/** What reached the renderer for the last call, with each asset's bytes made comparable. */
+const delivered = async () =>
+  Object.fromEntries(
+    Object.entries(await seen.at(-1)!.request.assets!()).map(([name, file]) => [
+      name,
+      file && { mime: file.mime, bytes: Buffer.from(file.bytes).toString("base64") },
+    ])
+  );
+const file = (mime: string, bytes: Buffer) => ({ mime, bytes: bytes.toString("base64") });
+
+describe("render_scene of a model", () => {
+  it("says it takes scenes and models", async () => {
+    const render = (await tools(on.base)).find((t) => t.name === "render_scene")!;
+    expect(render.description).toContain("model");
+    expect(render.description).toContain("hdr");
+    expect((render.inputSchema.properties!.artifact_id as any).description).toContain("model");
+  });
+
+  it.each([
+    ["glb", glb(), "model/gltf-binary", "y"],
+    ["stl", binaryStl(), "model/stl", "z"],
+    ["obj", obj(), "model/obj", "y"],
+    ["ply", ply(), "model/ply", "z"],
+  ] as const)("renders a .%s in the model viewer with its up axis", async (format, bytes, mime, up) => {
+    const session_id = `m-${format}`;
+    const artifact_id = await pushAsset(session_id, format, bytes, up);
+    outcome = { status: "ok", errors: [], stills: [{ t: 0, png: PNG }] };
+    seen = [];
+    const { res, content } = await call("render_scene", { session_id, artifact_id, camera: "top" });
+    expect(res.isError).toBeFalsy();
+    expect(content.filter((c) => c.type === "image")).toHaveLength(1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.code).toBe(modelViewerSource(format, up));
+    expect(seen[0]!.request.camera).toBe("top");
+    expect(await delivered()).toEqual({ model: file(mime, bytes) });
+  });
+
+  it("refuses an .hdr, saying how to use it, without rendering", async () => {
+    const artifact_id = await pushAsset("m-hdr", "hdr", hdr());
+    seen = [];
+    const { res, text } = await call("render_scene", { session_id: "m-hdr", artifact_id });
+    expect(res.isError).toBe(true);
+    expect(text).toContain(".hdr");
+    expect(text).toContain("push_scene");
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("render_scene of a scene with assets", () => {
+  const pushWith = async (session_id: string, assets: Record<string, string>) => {
+    const pushed = await call("push_scene", { session_id, title: "s", code: SCENE, assets });
+    expect(pushed.text).toContain("Call render_scene");
+    return { session_id, artifact_id: pushed.sc.artifact_id as string };
+  };
+
+  it("delivers every declared asset, images too", async () => {
+    const ship = await pushAsset("with", "glb", glb());
+    const texture = png(0, 0, 255);
+    const skin = (
+      await call("push_image", {
+        session_id: "with",
+        title: "skin",
+        source: { base64: texture.toString("base64"), mime: "image/png" },
+      })
+    ).sc.artifact_id as string;
+    const ref = await pushWith("with", { ship, skin });
+    outcome = { status: "ok", errors: [], stills: [] };
+    seen = [];
+    expect((await call("render_scene", ref)).res.isError).toBeFalsy();
+    expect(seen[0]!.code).toBe(SCENE);
+    expect(await delivered()).toEqual({ ship: file("model/gltf-binary", glb()), skin: file("image/png", texture) });
+  });
+
+  it("declares a deleted asset as gone, so that the scene reports it", async () => {
+    const ship = await pushAsset("gone", "glb", glb());
+    const ref = await pushWith("gone", { ship });
+    await remove("gone", ship);
+    outcome = { status: "error", stills: [], errors: [{ message: 'The asset "ship" is missing' }] };
+    seen = [];
+    const { res, text } = await call("render_scene", ref);
+    expect(res.isError).toBeFalsy();
+    expect(text).toContain('The asset "ship" is missing');
+    expect(await delivered()).toEqual({ ship: null });
   });
 });

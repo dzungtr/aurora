@@ -55,6 +55,59 @@ describe("sceneFile", () => {
   });
 });
 
+describe("sceneFile with assets", () => {
+  const bytes = new Uint8Array([0, 255, 128, 10]);
+  const assets = { ship: { mime: "model/stl", bytes }, "$café": null };
+  const at = (path: string) => sceneFile(`${SCENE_RENDER_ORIGIN}${path}`, "export default 1", assets);
+
+  /** The URLs the page is told to load. */
+  async function declared(): Promise<Record<string, string>> {
+    const html = await (await at("/scene/page"))!.text();
+    const content = html.match(/name="aurora-scene-assets" content="([^"]*)"/)![1]!;
+    return JSON.parse(content.replaceAll("&quot;", '"').replaceAll("&amp;", "&"));
+  }
+
+  it("declares each asset on a URL the page may connect to, and serves its bytes", async () => {
+    const urls = await declared();
+    expect(Object.keys(urls)).toEqual(["ship", "$café"]);
+    const policy = (await at("/scene/page"))!.headers.get("content-security-policy")!;
+    for (const url of Object.values(urls)) {
+      expect(url.startsWith(`${SCENE_RENDER_ORIGIN}/scene/assets/`)).toBe(true);
+    }
+    expect(policy).toContain(`${SCENE_RENDER_ORIGIN}/scene/assets/`);
+    const ship = (await sceneFile(urls.ship!, "x", assets))!;
+    expect(ship.status).toBe(200);
+    expect(ship.headers.get("content-type")).toBe("model/stl");
+    expect(ship.headers.get("access-control-allow-origin")).toBe("null");
+    expect(new Uint8Array(await ship.arrayBuffer())).toEqual(bytes);
+  });
+
+  it("answers 404, readable by the page, for one that is gone", async () => {
+    // As the browser reports it, percent-encoded.
+    const gone = (await sceneFile(new URL((await declared())["$café"]!).href, "x", assets))!;
+    expect(gone.status).toBe(404);
+    expect(gone.headers.get("access-control-allow-origin")).toBe("null");
+  });
+
+  it("sandboxes the asset and the 404, since a scene can navigate to them", async () => {
+    const urls = await declared();
+    for (const url of Object.values(urls)) {
+      const { headers } = (await sceneFile(new URL(url).href, "x", assets))!;
+      expect(headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+      expect(headers.get("connection-allowlist")).toBe("(response-origin);webrtc=block");
+      expect(headers.get("x-content-type-options")).toBe("nosniff");
+      expect(headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("refuses what was not declared", async () => {
+    for (const path of ["/scene/assets/render/other", "/scene/assets/render/constructor", "/scene/assets/render/%"]) {
+      expect(await at(path)).toBeNull();
+    }
+    expect(await sceneFile(`${SCENE_RENDER_ORIGIN}/scene/assets/render/ship`, "x")).toBeNull();
+  });
+});
+
 describe("loadBrowserUrl", () => {
   it("is on only for an http:// URL", () => {
     expect(loadBrowserUrl({ AURORA_BROWSER_URL: "http://browser:9222" })).toBe("http://browser:9222");
@@ -274,5 +327,75 @@ describe("camera", () => {
   it("is not posted for the scene's own camera", async () => {
     expect(await posted()).toEqual([[0, 5], [9]]);
     expect(await posted("scene")).toEqual([[0, 5], [9]]);
+  });
+});
+
+/**
+ * A browser whose pages each ask for every URL in `urls` and then report an
+ * error at the first time, so that the renderer opens another page for the next.
+ */
+function askingBrowser(urls: string[]) {
+  const pages: (number | "refused")[][] = [];
+  const newPage = async () => {
+    const answers: (number | "refused")[] = [];
+    pages.push(answers);
+    let send!: (message: unknown) => void;
+    let onRequest!: (request: unknown) => Promise<void>;
+    return {
+      setViewport: async () => {},
+      exposeFunction: async (_name: string, fn: typeof send) => void (send = fn),
+      evaluateOnNewDocument: async () => {},
+      setRequestInterception: async () => {},
+      on: (event: string, fn: typeof onRequest) => void (event === "request" && (onRequest = fn)),
+      goto: async () => {
+        for (const url of urls) {
+          await onRequest({
+            url: () => url,
+            respond: async ({ status }: { status: number }) => void answers.push(status),
+            abort: async () => void answers.push("refused"),
+          });
+        }
+        send({ type: "ready", duration: 10 });
+      },
+      evaluate: async (source: string) => {
+        if (source.includes("postMessage")) send({ type: "error", message: "boom", t: JSON.parse(source.match(/"t":[0-9]+/)![0].slice(4)) });
+      },
+      screenshot: async () => "png",
+      close: async () => {},
+    };
+  };
+  const context = { newPage, close: async () => {} };
+  const browser = { connected: true, once: () => {}, createBrowserContext: async () => context, disconnect: async () => {} };
+  return { pages, connect: (async () => browser) as any };
+}
+
+describe("createSceneRenderer with assets", () => {
+  const file = { mime: "model/stl", bytes: new Uint8Array([1]) };
+  const assetUrl = (name: string) => `${SCENE_RENDER_ORIGIN}/scene/assets/render/${name}`;
+
+  it("answers each declared asset once per page, whatever the query", async () => {
+    const urls = ["ship", "ship", "ship?2", "gone", "gone?2"].map(assetUrl);
+    const { pages, connect } = askingBrowser(urls);
+    let loads = 0;
+    const assets = async () => (loads++, { ship: file, gone: null });
+    const render = createSceneRenderer("http://x:1", { connect });
+    await render("x", { ...SIZE, times: [1, 2], assets });
+    const once = [200, "refused", "refused", 404, "refused"] as const;
+    expect(pages).toEqual([[...once], [...once]]);
+    expect(loads).toBe(1);
+  });
+
+  it("reads a waiting render's files only when its turn starts", async () => {
+    const { connect } = stuckBrowser();
+    const read: string[] = [];
+    const loader = (name: string) => async () => (read.push(name), {});
+    const render = createSceneRenderer("http://x:1", { connect, limitMs: 400, cleanupMs: 20 });
+    const first = render("x", { ...SIZE, assets: loader("first") });
+    const second = render("x", { ...SIZE, assets: loader("second") });
+    second.catch(() => {});
+    await Bun.sleep(50);
+    expect(read).toEqual(["first"]);
+    await first;
+    await second.catch(() => {});
   });
 });

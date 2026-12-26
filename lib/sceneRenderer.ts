@@ -8,9 +8,9 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { Browser, BrowserContext, Page } from "puppeteer-core";
 import { CDP_MAX_MESSAGE_BYTES, CDP_MAX_TOTAL_BYTES, openCdpTransport, type CdpLimit } from "./cdpTransport";
-import { SCENE_LIB_PREFIX, SCENE_MODULE_PREFIX, SCENE_PAGE_PATH, scenePagePath } from "./routePaths";
+import { SCENE_ASSET_PREFIX, SCENE_LIB_PREFIX, SCENE_MODULE_PREFIX, SCENE_PAGE_PATH, scenePagePath } from "./routePaths";
 import { SCENE_MIN_CHROMIUM } from "./sceneBrowser";
-import { scenePageHeaders, scenePageHtml, sceneProbeResponse } from "./scenePage";
+import { sceneAssetHeaders, scenePageHeaders, scenePageHtml, sceneProbeResponse } from "./scenePage";
 import { threeLibraryFile } from "./threeLibrary";
 
 export const SCENE_RENDER_LIMIT_MS = 20_000;
@@ -35,6 +35,16 @@ export interface RenderRequest {
   camera?: SceneCamera;
   width: number;
   height: number;
+  /** Reads the files the code loads as `assets`; called once, when the render's turn starts */
+  assets?: () => Promise<RenderAssets>;
+}
+
+/** By name; null is one that is gone */
+export type RenderAssets = Record<string, RenderAsset | null>;
+
+export interface RenderAsset {
+  mime: string;
+  bytes: Uint8Array;
 }
 
 export interface RenderError {
@@ -111,11 +121,34 @@ const script = (source: string, allowOrigin: "*" | "null") =>
     headers: { "content-type": "text/javascript; charset=utf-8", "access-control-allow-origin": allowOrigin },
   });
 
-/** What the rendering browser gets for a URL; null means the request is refused. */
-export async function sceneFile(url: string, code: string): Promise<Response | null> {
+const assetPath = (name: string) => `${SCENE_ASSET_PREFIX}/render/${encodeURIComponent(name)}`;
+
+/**
+ * What the rendering browser gets for a URL; null means the request is refused.
+ * `served` holds the assets one page has had. Each is answered once, as every
+ * answer copies the whole file and scene code can ask without limit.
+ */
+export async function sceneFile(
+  url: string,
+  code: string,
+  assets?: RenderAssets,
+  served = new Set<string>()
+): Promise<Response | null> {
   const { origin, pathname } = new URL(url);
   if (origin !== SCENE_RENDER_ORIGIN) return null;
-  if (pathname === SCENE_PAGE_PATH) return new Response(scenePageHtml(), { headers: scenePageHeaders([SCENE_RENDER_ORIGIN]) });
+  if (pathname === SCENE_PAGE_PATH) {
+    const urls =
+      assets && Object.fromEntries(Object.keys(assets).map((name) => [name, SCENE_RENDER_ORIGIN + assetPath(name)]));
+    return new Response(scenePageHtml(undefined, urls), { headers: scenePageHeaders([SCENE_RENDER_ORIGIN]) });
+  }
+  const asked = Object.entries(assets ?? {}).find(([name]) => assetPath(name) === pathname);
+  if (asked) {
+    const [name, file] = asked;
+    if (served.has(name)) return null;
+    served.add(name);
+    if (!file) return new Response(null, { status: 404, headers: sceneAssetHeaders() });
+    return new Response(new Uint8Array(file.bytes), { headers: sceneAssetHeaders(file.mime) });
+  }
   if (pathname === MODULE_PATH) return script(code, "null");
   if (pathname.startsWith(SCENE_LIB_PREFIX)) {
     const source = threeLibraryFile(pathname.slice(SCENE_LIB_PREFIX.length));
@@ -247,7 +280,12 @@ const FORWARD_MESSAGES = `(() => {
 })();`;
 
 /** A fresh scene page, loaded as far as its first `ready` or `error`. */
-async function openScene(context: BrowserContext, code: string, { width, height, camera }: RenderRequest) {
+async function openScene(
+  context: BrowserContext,
+  code: string,
+  { width, height, camera }: RenderRequest,
+  assets: RenderAssets | undefined
+) {
   const page = await context.newPage();
   const messages = createInbox();
   await page.setViewport({ width, height, deviceScaleFactor: 1 });
@@ -255,11 +293,13 @@ async function openScene(context: BrowserContext, code: string, { width, height,
   await page.evaluateOnNewDocument(FORWARD_MESSAGES);
   page.on("error", () => messages.push({ type: "error", message: "The scene crashed the browser tab." }));
   await page.setRequestInterception(true);
+  const served = new Set<string>();
   page.on("request", async (request) => {
     try {
-      const file = await sceneFile(request.url(), code);
+      const file = await sceneFile(request.url(), code, assets, served);
       if (!file) return await request.abort();
-      await request.respond({ status: file.status, headers: file.headers.toJSON(), body: await file.text() });
+      const body = new Uint8Array(await file.arrayBuffer());
+      await request.respond({ status: file.status, headers: file.headers.toJSON(), body });
     } catch {
       // The page closed while the request was waiting.
     }
@@ -296,13 +336,14 @@ async function drawStills(context: BrowserContext, code: string, request: Render
     reported.add(key);
     progress.errors.push(error);
   };
-  let scene: Awaited<ReturnType<typeof openScene>> | undefined = await openScene(context, code, request);
+  const assets = await request.assets?.();
+  let scene: Awaited<ReturnType<typeof openScene>> | undefined = await openScene(context, code, request, assets);
   if (scene.error) return report(scene.error);
   for (const t of resolveTimes(request.times, scene.duration!)) {
     // A second go is for an error left over from an earlier time.
     for (let attempt = 0; attempt < 2; attempt++) {
       progress.t = undefined;
-      scene ??= await openScene(context, code, request);
+      scene ??= await openScene(context, code, request, assets);
       if (scene.error) return report(scene.error);
       progress.t = t;
       const failure: RenderError | undefined = await draw(scene.page, scene.messages, t);
