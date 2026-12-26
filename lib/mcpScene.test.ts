@@ -132,7 +132,7 @@ describe("scene files over HTTP", () => {
 
   it("serves the scene page under the sandbox policy, with an import map for three", async () => {
     const res = await asChrome(`${BASE}/scene/page?module=x`);
-    expect(res.headers.get("content-security-policy")).toBe(POLICY);
+    expect(res.headers.get("content-security-policy")).toBe(`${POLICY}; connect-src blob: ${BASE}/scene/assets/`);
     expect(res.headers.get("connection-allowlist")).toBe(ALLOWLIST);
     expect(res.headers.get("content-type")).toContain("text/html");
     const html = await res.text();

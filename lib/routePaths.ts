@@ -30,6 +30,8 @@ export function feedPath(sessionId?: string, artifactId?: string): string {
 export const SCENE_PAGE_PATH = "/scene/page";
 export const SCENE_LIB_PREFIX = "/scene/lib/";
 export const SCENE_MODULE_PREFIX = "/scene/modules";
+/** The files a scene declares. The scene page may connect to this path and to blob: only. */
+export const SCENE_ASSET_PREFIX = "/scene/assets";
 /** The scene page's test that redirects are blocked: a script, and a redirect to it. */
 export const SCENE_PROBE_TARGET_PATH = "/scene/probe/target";
 export const SCENE_PROBE_REDIRECT_PATH = "/scene/probe/redirect";
@@ -37,6 +39,11 @@ export const SCENE_PROBE_REDIRECT_PATH = "/scene/probe/redirect";
 /** A scene's source as a module; `version` changes the URL when the scene is replaced. */
 export function sceneModulePath(sessionId: string, artifactId: string, version: string): string {
   return `${SCENE_MODULE_PREFIX}/${encodeURIComponent(sessionId)}/${encodeURIComponent(artifactId)}?v=${encodeURIComponent(version)}`;
+}
+
+/** An asset's file for the scene page; `version` changes the URL when the asset is replaced. Served only with a token. */
+export function sceneAssetPath(sessionId: string, artifactId: string, version: string): string {
+  return `${SCENE_ASSET_PREFIX}/${encodeURIComponent(sessionId)}/${encodeURIComponent(artifactId)}?v=${encodeURIComponent(version)}`;
 }
 
 /** The scene page loading one module. */

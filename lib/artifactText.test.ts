@@ -139,3 +139,10 @@ describe("scene artifacts", () => {
     expect(searchableText({ type: "scene", title: "Orbit" }, code)).toBe("Orbit");
   });
 });
+
+describe("asset text", () => {
+  it("is the title and description, whatever the file holds", () => {
+    expect(searchableText({ type: "asset", title: "Ship", description: "a small ship" }, "bytes")).toBe("Ship\n\na small ship");
+    expect(searchableText({ type: "asset", title: "Ship" }, "bytes")).toBe("Ship");
+  });
+});

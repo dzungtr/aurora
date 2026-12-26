@@ -5,13 +5,12 @@ import { join, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { sniffAudioMime } from "./audioMime";
 import { cleanMime } from "./mediaMime";
+import { ASSET_MIME, type AssetFormat } from "./assetCheck";
 
 /** Fails a push when base64/url media exceeds the shared size cap. */
 export class MediaSizeCapError extends Error {
-  constructor(size: number, cap: number) {
-    super(
-      `Media source is ${(size / 1048576).toFixed(1)} MiB, over the ${(cap / 1048576).toFixed(0)} MiB cap. Fallback: write the file to disk and push by local path.`
-    );
+  constructor(size: number, cap: number, advice = "Fallback: write the file to disk and push by local path.") {
+    super(`Media source is ${(size / 1048576).toFixed(1)} MiB, over the ${(cap / 1048576).toFixed(0)} MiB cap. ${advice}`);
     this.name = "MediaSizeCapError";
   }
 }
@@ -81,8 +80,33 @@ export interface ArtifactMeta {
   size?: number;
   /** audio artifacts: optional transcript (lyrics, narration text) */
   transcript?: string;
-  /** scene artifacts: optional description, the searchable summary of the code */
+  /** scene and asset artifacts: optional description, the searchable summary of the content */
   description?: string;
+  /** asset artifacts: the format of the stored file */
+  format?: AssetFormat;
+  /** model assets: which axis of the model points up, for the built-in viewer */
+  up?: UpAxis;
+}
+
+export type UpAxis = "y" | "z";
+
+export interface PushAssetInput {
+  session_id: string;
+  title: string;
+  format: AssetFormat;
+  /** The file, already through `checkAsset` */
+  bytes: Uint8Array;
+  /** Model formats only */
+  up?: UpAxis;
+  description?: string;
+  artifact_id?: string;
+  session_title?: string;
+}
+
+/** The file shown for an asset. */
+export interface AssetFile {
+  format: AssetFormat;
+  bytes: Uint8Array;
 }
 
 export interface PushMediaInput {
@@ -376,6 +400,58 @@ export class ArtifactStore {
     return { session, artifact, created: !existing, pruned };
   }
 
+  /**
+   * Push an asset (spec #149, D3): the exact bytes are stored. Same
+   * session/replace semantics as pushMarkdown.
+   */
+  async pushAsset(input: PushAssetInput): Promise<PushResult> {
+    validateId(input.session_id);
+    if (input.artifact_id !== undefined) validateId(input.artifact_id);
+
+    const now = new Date().toISOString();
+    const session = await this.ensureSession(input.session_id, input.session_title, now);
+    await mkdir(join(sessionDir(this.baseDir, input.session_id), "artifacts"), { recursive: true });
+
+    const artifactId = input.artifact_id ?? randomUUID();
+    const dir = artifactDir(this.baseDir, input.session_id, artifactId);
+    const existing = await this.getArtifactMeta(input.session_id, artifactId);
+    const seq = existing?.seq
+      ?? Math.max(0, ...(await this.listArtifacts(input.session_id)).map((a) => a.seq)) + 1;
+    const artifact: ArtifactMeta = {
+      artifact_id: artifactId,
+      type: "asset",
+      seq,
+      title: input.title,
+      created_at: existing?.created_at ?? now,
+      updated_at: now,
+      mime: ASSET_MIME[input.format],
+      size: input.bytes.byteLength,
+      format: input.format,
+      ...(input.format === "hdr" ? {} : { up: input.up ?? "y" }),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+    };
+
+    await mkdir(dir, { recursive: true });
+    // The file first, so that the new metadata is never read beside the old file.
+    atomicWriteBufferSync(join(dir, "blob"), input.bytes);
+    atomicWriteFileSync(join(dir, "meta.json"), JSON.stringify(artifact, null, 2));
+
+    const pruned = await this.pruneChannel(input.session_id, now, artifactId);
+    return { session, artifact, created: !existing, pruned };
+  }
+
+  /**
+   * The one lookup for the file to show for an asset (spec #149, H1): the model
+   * viewer, scenes and the renderer all take it from here. Null when the
+   * artifact is not an asset or its file is gone.
+   */
+  async assetFile(sessionId: string, artifactId: string): Promise<AssetFile | null> {
+    const meta = await this.getArtifactMeta(sessionId, artifactId);
+    if (meta?.type !== "asset" || !meta.format) return null;
+    const path = await this.blobPath(sessionId, artifactId);
+    return path === null ? null : { format: meta.format, bytes: await Bun.file(path).bytes() };
+  }
+
   /** Absolute path of a media artifact's snapshot blob, or null if none. */
   async blobPath(sessionId: string, artifactId: string): Promise<string | null> {
     const meta = await this.getArtifactMeta(sessionId, artifactId);
@@ -516,10 +592,24 @@ function checkedMediaMime(type: PushMediaInput["type"], mime: string): string {
   throw new MediaSourceError(`push_${type} needs ${type === "video" ? "a" : "an"} ${type}/* mime type, got "${mime}"`);
 }
 
+/** Read an asset's file from a path or URL. Unlike other media, a path is capped too (spec #149, D14). */
+export async function readAssetSource(source: { path: string } | { url: string }, cap: number): Promise<Uint8Array> {
+  const tooBig = (size: number) => new MediaSizeCapError(size, cap, "An asset is capped however it arrives.");
+  if ("path" in source && isAbsolute(source.path)) {
+    const { size } = Bun.file(source.path);
+    if (size > cap) throw tooBig(size);
+  }
+  const { bytes } = await snapshotMedia(source, cap, tooBig);
+  // A path is not capped by snapshotMedia, and the file may have grown since its size was read.
+  if (bytes.byteLength > cap) throw tooBig(bytes.byteLength);
+  return bytes;
+}
+
 /** Read source bytes per variant, enforcing the size cap on base64 and url. */
 async function snapshotMedia(
   source: MediaSource,
-  cap: number
+  cap: number,
+  tooBig = (size: number) => new MediaSizeCapError(size, cap)
 ): Promise<{ bytes: Uint8Array; mime: string }> {
   if ("path" in source) {
     if (!isAbsolute(source.path)) {
@@ -534,7 +624,7 @@ async function snapshotMedia(
   if ("base64" in source) {
     if (!source.mime) throw new MediaSourceError("base64 source requires a mime field");
     const bytes = Buffer.from(source.base64, "base64");
-    if (bytes.byteLength > cap) throw new MediaSizeCapError(bytes.byteLength, cap);
+    if (bytes.byteLength > cap) throw tooBig(bytes.byteLength);
     return { bytes, mime: source.mime };
   }
   // url: fetched server-side, size-capped. content-length is checked first so
@@ -543,8 +633,8 @@ async function snapshotMedia(
   const res = await fetch(source.url);
   if (!res.ok) throw new MediaSourceError(`Fetching ${source.url} failed: HTTP ${res.status}`);
   const declared = Number(res.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > cap) throw new MediaSizeCapError(declared, cap);
+  if (Number.isFinite(declared) && declared > cap) throw tooBig(declared);
   const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.byteLength > cap) throw new MediaSizeCapError(buf.byteLength, cap);
+  if (buf.byteLength > cap) throw tooBig(buf.byteLength);
   return { bytes: buf, mime: res.headers.get("content-type")?.split(";")[0] || "application/octet-stream" };
 }

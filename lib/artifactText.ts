@@ -38,7 +38,8 @@ export function searchableText(meta: TextMeta, content: string): string | null {
     case "image":
       return meta.title;
     case "scene":
-      // Title and description only: code is never indexed.
+    case "asset":
+      // Title and description only: code and files are never indexed.
       return withBody(meta.title, meta.description ? [meta.description] : []);
     case "chart":
       return withBody(meta.title, chartStringValues(content));

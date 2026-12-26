@@ -12,17 +12,22 @@ import {
   SCENE_PAGE_PATH,
   SCENE_LIB_PREFIX,
   SCENE_MODULE_PREFIX,
+  SCENE_ASSET_PREFIX,
+  sceneAssetPath,
   SCENE_PROBE_TARGET_PATH,
   SCENE_PROBE_REDIRECT_PATH,
 } from "./lib/routePaths";
 import {
   SCENE_CONNECTION_ALLOWLIST,
-  SCENE_PAGE_HEADERS,
+  scenePageHeaders,
   SCENE_REFUSAL_HTML,
+  sceneOrigin,
   scenePageHtml,
   sceneProbeResponse,
 } from "./lib/scenePage";
 import { canRunScenes } from "./lib/sceneBrowser";
+import { ASSET_MIME, isModelFormat } from "./lib/assetCheck";
+import { MODEL_ASSET_NAME, modelViewerSource } from "./lib/modelViewerSource";
 import { threeLibraryFile } from "./lib/threeLibrary";
 import { createSceneRenderer, loadBrowserUrl, type SceneRenderer } from "./lib/sceneRenderer";
 import { cleanMime } from "./lib/mediaMime";
@@ -56,6 +61,38 @@ function blobCsp(storedMime: string): string {
   // The whole stored value, so anything else in it keeps the strict sandbox.
   const sandbox = /^(audio|video)\//.test(cleanMime(storedMime) ?? "") ? "sandbox allow-same-origin" : "sandbox";
   return `default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; ${sandbox}`;
+}
+
+/**
+ * The scene page's policy names the origin it was asked for by. The configured
+ * public URL is named too, for a proxy that rewrites the Host header.
+ */
+function pageHeaders(req: Request): Record<string, string> {
+  const own = sceneOrigin(new URL(req.url).protocol, req.headers.get("host"));
+  const publicUrl = loadPublicUrl();
+  const configured = publicUrl && URL.canParse(publicUrl) ? new URL(publicUrl) : null;
+  const known = configured ? sceneOrigin(configured.protocol, configured.host) : null;
+  return scenePageHeaders([own, known].filter((origin) => origin !== null));
+}
+
+/**
+ * What the scene page must load for a module (spec #149, H2): a model asset's
+ * viewer loads that one asset.
+ */
+async function moduleAssets(store: ArtifactStore, modulePath: string): Promise<Record<string, string> | undefined> {
+  const [sid = "", aid = ""] = modulePath.slice(SCENE_MODULE_PREFIX.length + 1).split("/");
+  try {
+    const meta = await store.getArtifactMeta(sid, aid);
+    if (meta?.type !== "asset" || !isModelFormat(meta.format)) return undefined;
+    return { [MODEL_ASSET_NAME]: tokened(sceneAssetPath(sid, aid, meta.updated_at)) };
+  } catch {
+    return undefined; // an id the store refuses names nothing
+  }
+}
+
+/** A scene file's URL with the token that lets the scene page read it. */
+function tokened(path: string): string {
+  return `${path}&token=${mintSceneToken(path.split("?")[0]!)}`;
 }
 
 /** A module path the scene page may be given a token for. */
@@ -232,11 +269,13 @@ export function createServer(port: number, options: ServerOptions = {}) {
       [`${FEED_ROUTE_PREFIX}/:sid`]: indexHtml,
       [`${FEED_ROUTE_PREFIX}/:sid/:aid`]: indexHtml,
       [SCENE_PAGE_PATH]: {
-        GET(req) {
-          if (!runsScenes(req)) return new Response(SCENE_REFUSAL_HTML, { headers: SCENE_PAGE_HEADERS });
+        async GET(req) {
+          const headers = pageHeaders(req);
+          if (!runsScenes(req)) return new Response(SCENE_REFUSAL_HTML, { headers });
           const modulePath = new URL(req.url).searchParams.get("module")?.split("?")[0] ?? "";
-          const token = SCENE_MODULE_PATH.test(modulePath) ? mintSceneToken(modulePath) : undefined;
-          return new Response(scenePageHtml(token), { headers: SCENE_PAGE_HEADERS });
+          if (!SCENE_MODULE_PATH.test(modulePath)) return new Response(scenePageHtml(), { headers });
+          const assets = await moduleAssets(artifactStore, modulePath);
+          return new Response(scenePageHtml(mintSceneToken(modulePath), assets), { headers });
         },
       },
       [SCENE_PROBE_TARGET_PATH]: { GET: () => sceneProbeResponse(SCENE_PROBE_TARGET_PATH)! },
@@ -257,8 +296,36 @@ export function createServer(port: number, options: ServerOptions = {}) {
           }
           try {
             const artifact = await artifactStore.getArtifact(sid, aid);
-            if (artifact?.meta.type !== "scene") return errorResponse(404, "Not found");
-            return sceneScript(artifact.content, "null", "no-store");
+            if (artifact?.meta.type === "scene") return sceneScript(artifact.content, "null", "no-store");
+            const { format, up } = artifact?.meta ?? {};
+            if (artifact?.meta.type !== "asset" || !isModelFormat(format)) return errorResponse(404, "Not found");
+            return sceneScript(modelViewerSource(format, up ?? "y"), "null", "no-store");
+          } catch (err) {
+            return handleError(err);
+          }
+        },
+      },
+      [`${SCENE_ASSET_PREFIX}/:sid/:aid`]: {
+        async GET(req) {
+          const { sid, aid } = (req as any).params ?? {};
+          const url = new URL(req.url);
+          if (!runsScenes(req) || !verifySceneToken(url.pathname, url.searchParams.get("token"))) {
+            return errorResponse(403, "Forbidden");
+          }
+          try {
+            const file = await artifactStore.assetFile(sid, aid);
+            if (!file) return errorResponse(404, "Not found");
+            return new Response(new Uint8Array(file.bytes), {
+              headers: {
+                "content-type": ASSET_MIME[file.format],
+                "access-control-allow-origin": "null",
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+                // A scene frame may navigate here (ADR-0014).
+                "content-security-policy": "default-src 'none'; sandbox",
+                "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
+              },
+            });
           } catch (err) {
             return handleError(err);
           }

@@ -25,6 +25,9 @@ export interface ArtifactMeta {
   updated_at: string;
   /** audio artifacts: optional transcript (lyrics, narration text) */
   transcript?: string;
+  /** asset artifacts: the stored file's format and size in bytes */
+  format?: string;
+  size?: number;
 }
 
 export interface Artifact extends ArtifactMeta {

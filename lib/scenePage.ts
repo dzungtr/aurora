@@ -1,13 +1,13 @@
 /**
  * The Scene page (spec #132): the one place a scene runs, for viewers and for
- * renderers. It is served with SCENE_PAGE_HEADERS, which give it no origin and,
+ * renderers. It is served with scenePageHeaders, which give it no origin and,
  * in Chromium 152 and later, no network beyond aurora (ADR-0014). The page
  * loads no scene code unless that block is in force, so whoever serves it must
  * also answer sceneProbeResponse. Its messages are documented in
  * scenePageRuntime.js.
  */
 import runtime from "./scenePageRuntime.js" with { type: "text" };
-import { SCENE_LIB_PREFIX, SCENE_PROBE_REDIRECT_PATH, SCENE_PROBE_TARGET_PATH } from "./routePaths";
+import { SCENE_ASSET_PREFIX, SCENE_LIB_PREFIX, SCENE_PROBE_REDIRECT_PATH, SCENE_PROBE_TARGET_PATH } from "./routePaths";
 import { SCENE_UNSUPPORTED_MESSAGE } from "./sceneBrowser";
 
 /** Never add `allow-same-origin`: it would give scene code aurora's API. */
@@ -21,12 +21,31 @@ export const SCENE_PAGE_CSP =
  */
 export const SCENE_CONNECTION_ALLOWLIST = "(response-origin);webrtc=block";
 
-export const SCENE_PAGE_HEADERS: Record<string, string> = {
-  "content-type": "text/html; charset=utf-8",
-  "content-security-policy": SCENE_PAGE_CSP,
-  "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
-  "cache-control": "no-store",
-};
+/** A host and optional port that can be written into a policy: nothing that could add a source or a directive. */
+const POLICY_HOST = /^([A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?$/;
+
+/** `origin` for a request's Host header, or null when the header is not a plain host. */
+export function sceneOrigin(protocol: string, host: string | null): string | null {
+  return host !== null && POLICY_HOST.test(host) ? `${protocol}//${host}` : null;
+}
+
+/**
+ * The page's headers. Its scripts may connect to blob: and to the scene-asset
+ * path of the origins it can be reached at, and to nothing else (spec #149, D8).
+ * `origins` come from `sceneOrigin` or from configuration, never unchecked.
+ */
+export function scenePageHeaders(origins: string[]): Record<string, string> {
+  const sources = ["blob:", ...new Set(origins.map((origin) => `${origin}${SCENE_ASSET_PREFIX}/`))];
+  return {
+    "content-type": "text/html; charset=utf-8",
+    "content-security-policy": `${SCENE_PAGE_CSP}; connect-src ${sources.join(" ")}`,
+    "connection-allowlist": SCENE_CONNECTION_ALLOWLIST,
+    "cache-control": "no-store",
+  };
+}
+
+const escapeAttribute = (text: string) =>
+  text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
 
 /** The two URLs the page probes the block with, or null for any other path. */
 export function sceneProbeResponse(pathname: string): Response | null {
@@ -46,9 +65,17 @@ export const SCENE_REFUSAL_HTML = `<!doctype html>
 <script>window.parent.postMessage({ aurora: "scene", type: "unsupported" }, "*");</script>
 `;
 
-/** `token` is what the module request must carry when aurora serves the module (sceneAccess.ts). */
-export function scenePageHtml(token?: string): string {
-  const meta = token === undefined ? "" : `<meta name="aurora-scene-token" content="${token}">\n`;
+/**
+ * `token` is what the module request must carry when aurora serves the module
+ * (sceneAccess.ts). `assets` is how the page is told what to load before the
+ * scene runs: each name's URL, carrying its own token (spec #149, H2).
+ */
+export function scenePageHtml(token?: string, assets?: Record<string, string>): string {
+  const meta =
+    (token === undefined ? "" : `<meta name="aurora-scene-token" content="${token}">\n`) +
+    (assets === undefined
+      ? ""
+      : `<meta name="aurora-scene-assets" content="${escapeAttribute(JSON.stringify(assets))}">\n`);
   return `<!doctype html>
 <html lang="en">
 <head>

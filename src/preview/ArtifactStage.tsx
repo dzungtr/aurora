@@ -8,6 +8,8 @@ import { MediaArtifact } from "./MediaArtifact";
 import { MermaidArtifact } from "./MermaidArtifact";
 import { UiArtifact } from "./UiArtifact";
 import { SceneViewer } from "./SceneViewer";
+import { AssetCard } from "./AssetCard";
+import { isModelFormat } from "../../lib/assetCheck";
 import type { Artifact } from "./previewApi";
 
 export interface ArtifactStageProps {
@@ -93,6 +95,17 @@ export function ArtifactStage({ artifact: current, frame }: ArtifactStageProps) 
           <div className="aur-stack3__caption aur-stack3__captionmono">push_scene · rendered live in a sandbox</div>
         </div>
       );
+    case "asset": {
+      const model = isModelFormat(current.format);
+      return (
+        <div className="aur-stack3__pane-card">
+          <div className={"aur-stack3__cardbox" + (model ? " aur-stack3__cardbox--scene" : "")}>
+            {model ? <SceneViewer artifact={current} /> : <AssetCard artifact={current} />}
+          </div>
+          <div className="aur-stack3__caption aur-stack3__captionmono">push_asset</div>
+        </div>
+      );
+    }
     case "image":
     case "video":
     case "audio":

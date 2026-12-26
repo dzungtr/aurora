@@ -826,6 +826,8 @@
 }
 
 /* --- T6: media artifacts --- */
+.aur-asset { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 18px; min-height: 200px; color: var(--t2); }
+.aur-asset__name { font-weight: 600; }
 .aur-media { display: flex; align-items: center; justify-content: center; padding: 18px; min-height: 200px; }
 .aur-media__media { max-width: 100%; max-height: 70vh; border-radius: 8px; background: #000; }
 /* Mermaid artifact view (dark theme from mermaid.initialize; layout only here) */
