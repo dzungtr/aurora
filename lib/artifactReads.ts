@@ -1,4 +1,5 @@
 import type { ArtifactMeta } from "./artifactStore";
+import { SCULTA_REBUILD_COMMAND } from "./scultaRebuild";
 
 /**
  * Type-mapped read mapping (spec #67 D4, ADR-0008). Every `read_artifact`
@@ -13,7 +14,7 @@ export const TEXT_READ_CAP_BYTES = 256 * 1024;
 /** Decoded cap for inline image blocks; larger blobs are named by URL instead. */
 export const IMAGE_READ_CAP_BYTES = 4 * 1024 * 1024;
 
-/** Artifact source for a read: text for source types, bytes for image, null for audio/video/asset (bytes never cross MCP). */
+/** Artifact source for a read: text for source types and Sculta models, bytes for image, null for audio, video and other assets (their bytes never cross MCP). */
 export type ArtifactReadPayload = { text: string } | { bytes: Uint8Array } | null;
 
 /** The MCP content blocks a read may emit (SDK CallToolResult content union, subset). */
@@ -46,6 +47,7 @@ export const READ_ARTIFACT_TYPE_TABLE = [
   `- image → MCP image content block (base64) when ≤${IMAGE_READ_CAP_BYTES / 1048576} MiB decoded; above that a text error names the blob URL; a second block names the scenes using it, if any`,
   "- audio | video → unsupported-type text message with the deep link; bytes never cross MCP",
   "- asset → facts about it (format, size, up axis, description, scenes using it, deep link); the file never crosses MCP",
+  "- asset built from Sculta source → the source exactly as pushed, then a second block with the Sculta version, those facts and the rebuild command",
 ].join("\n");
 
 /**
@@ -64,7 +66,9 @@ export function mapArtifactToContent(
     return [{ type: "text", text: unsupportedTypeMessage(meta, opts) }];
   }
   if (meta.type === "asset") {
-    return [{ type: "text", text: assetFacts(meta, opts) }];
+    const facts = { type: "text" as const, text: assetFacts(meta, opts) };
+    // The source is a block of its own, so that it can be copied back into Sculta.
+    return meta.sculta_version ? [{ type: "text", text: textOf(payload) }, facts] : [facts];
   }
   if (meta.type === "image") {
     const used = usedByLine(opts).map((text) => ({ type: "text" as const, text }));
@@ -161,6 +165,12 @@ function assetFacts(meta: ArtifactMeta, opts: ReadOptions): string {
     `format: .${meta.format ?? "unknown"} (${meta.mime ?? "unknown mime"})`,
     `size: ${meta.size === undefined ? "unknown" : `${meta.size} bytes`}`,
     ...(meta.up ? [`up: ${meta.up}`] : []),
+    ...(meta.sculta_version
+      ? [
+          `built from Sculta source (the first block) by sculta-3d ${meta.sculta_version}`,
+          `rebuild: ${SCULTA_REBUILD_COMMAND}`,
+        ]
+      : []),
     ...(meta.description ? [`description: ${meta.description}`] : []),
     ...usedByLine(opts),
     `deep link: ${opts.deepLink ?? "(deep link unavailable)"}`,

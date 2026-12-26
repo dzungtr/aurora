@@ -81,6 +81,12 @@ curl --fail-with-body -sS -T 'asset.glb' 'http://127.0.0.1:7634/upload/<token>'
 
 The response gives the `artifact_id` and deep link, or why the file was refused (`--fail-with-body` needs curl 7.76 or later). A link expires after 10 minutes and works once; a refused upload does not use it up. At most 20 links wait at a time, and a restart drops them. The link starts with the same address as deep links (`publicUrl`, see below), so set that when agents reach aurora by another address. Anyone holding a link can use it, so treat it like a password.
 
+### Sculta models
+
+`push_asset` with `format: "sculta"` takes [Sculta](https://github.com/wrong-nebula/sculta) source (UTF-8, at most 256 KiB), by upload link, path or URL. Aurora builds it once, shows the built `.glb` and stores both, and `read_artifact` returns the source unchanged. All named parts are built together in strict mode, and `load()` of other files is not supported. One build runs at a time, in a process of its own that is killed after 10 seconds, or on Linux when it takes more than 1 GiB of memory. A failed build stores nothing and returns Sculta's error; for a `path` or `url` source, only its line number and kind are returned, since the rest can quote the file.
+
+Aurora uses `sculta-3d`, which is **GPL-3.0-or-later**. A running aurora serves its licence text at `/licenses/sculta-3d`.
+
 ### Available tools
 
 | Tool | Description |
@@ -92,10 +98,10 @@ The response gives the `artifact_id` and deep link, or why the file was refused 
 | `push_chart` | Render an ECharts chart (typed contract — `chart_type` + data, not raw options) |
 | `push_image` | Push an image artifact (path, base64, or URL — snapshotted into aurora's store) |
 | `push_video` | Push a video artifact (same snapshot semantics) |
-| `push_asset` | Store a 3D model (`glb`, `stl`, `obj`, `ply`) or lighting file (`hdr`) from a path or URL, or through an [upload link](#uploading-assets-to-a-container), at most 50 MiB. A model opens in 3D (Chrome or Edge 152+); an `hdr` shows as a file |
+| `push_asset` | Store a 3D model (`glb`, `stl`, `obj`, `ply`), [Sculta source](#sculta-models) or lighting file (`hdr`) from a path or URL, or through an [upload link](#uploading-assets-to-a-container), at most 50 MiB. A model opens in 3D (Chrome or Edge 152+); an `hdr` shows as a file |
 | `list_sessions` | List sessions, most recent activity first, paginated (`offset`, `limit`, plus `total`) |
 | `list_artifacts` | List a session's artifacts with type, mime, and size — decide what is readable before reading |
-| `read_artifact` | Read one artifact, mapped by type: markdown full text; mermaid/chart/ui/scene capped at 256 KiB with `offset` continuation, a scene's assets in a second block; image as an MCP image block (≤4 MiB); audio/video as an unsupported-type message with the deep link; asset as facts about it, never the file |
+| `read_artifact` | Read one artifact, mapped by type: markdown full text; mermaid/chart/ui/scene capped at 256 KiB with `offset` continuation, a scene's assets in a second block; image as an MCP image block (≤4 MiB); audio/video as an unsupported-type message with the deep link; asset as facts about it, never the file, and a Sculta model as its source first |
 
 All artifacts are **immutable snapshots** copied into `~/.local/share/aurora/artifacts` at receipt time — the original source may disappear without breaking the preview (see [ADR 0002](docs/adr/0002-immutable-snapshot-artifact-store.md)).
 

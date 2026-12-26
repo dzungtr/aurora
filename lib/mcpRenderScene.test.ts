@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -265,6 +265,19 @@ describe("render_scene of a model", () => {
     expect(seen[0]!.code).toBe(modelViewerSource(format, up));
     expect(seen[0]!.request.camera).toBe("top");
     expect(await delivered()).toEqual({ model: file(mime, bytes) });
+  });
+
+  it("renders a Sculta model from its built .glb", async () => {
+    const source = join(on.artifactsDir, "cube.sculta");
+    writeFileSync(source, "cube = box(1, 1, 1)\n");
+    const session_id = "m-sculta";
+    const { sc } = await call("push_asset", { session_id, title: "cube", format: "sculta", source: { path: source } });
+    outcome = { status: "ok", errors: [], stills: [{ t: 0, png: PNG }] };
+    seen = [];
+    expect((await call("render_scene", { session_id, artifact_id: sc.artifact_id })).res.isError).toBeFalsy();
+    expect(seen[0]!.code).toBe(modelViewerSource("glb", "y"));
+    const built = (await new ArtifactStore(on.artifactsDir).assetFile(session_id, sc.artifact_id))!;
+    expect(await delivered()).toEqual({ model: file("model/gltf-binary", Buffer.from(built.bytes)) });
   });
 
   it("refuses an .hdr, saying how to use it, without rendering", async () => {
