@@ -28,6 +28,8 @@ export interface ReadOptions {
   deepLink?: string;
   /** Absolute HTTP URL of the artifact blob. Supplied by the caller. */
   blobUrl?: string;
+  /** Scenes of the session that use this asset or image. */
+  usedBy?: { artifact_id: string; title: string }[];
 }
 
 const UNCAPPED_TEXT_TYPES = new Set(["markdown"]);
@@ -40,10 +42,10 @@ const UNSUPPORTED_TYPES = new Set(["audio", "video"]);
 export const READ_ARTIFACT_TYPE_TABLE = [
   "read_artifact response by artifact type:",
   "- markdown → full text, never truncated",
-  `- mermaid | chart | ui | scene → text, capped at ${TEXT_READ_CAP_BYTES / 1024} KiB per call; the truncation marker states total size and the offset to continue from (pass offset=<n>)`,
-  `- image → MCP image content block (base64) when ≤${IMAGE_READ_CAP_BYTES / 1048576} MiB decoded; above that a text error names the blob URL`,
+  `- mermaid | chart | ui | scene → text, capped at ${TEXT_READ_CAP_BYTES / 1024} KiB per call; the truncation marker states total size and the offset to continue from (pass offset=<n>); a scene that uses assets has a second block with their names and artifact_ids`,
+  `- image → MCP image content block (base64) when ≤${IMAGE_READ_CAP_BYTES / 1048576} MiB decoded; above that a text error names the blob URL; a second block names the scenes using it, if any`,
   "- audio | video → unsupported-type text message with the deep link; bytes never cross MCP",
-  "- asset → facts about it (format, size, up axis, description, deep link); the file never crosses MCP",
+  "- asset → facts about it (format, size, up axis, description, scenes using it, deep link); the file never crosses MCP",
 ].join("\n");
 
 /**
@@ -65,7 +67,8 @@ export function mapArtifactToContent(
     return [{ type: "text", text: assetFacts(meta, opts) }];
   }
   if (meta.type === "image") {
-    return imageContent(meta, bytesOf(payload), opts);
+    const used = usedByLine(opts).map((text) => ({ type: "text" as const, text }));
+    return [...imageContent(meta, bytesOf(payload), opts), ...used];
   }
   const text = textOf(payload);
   if (UNCAPPED_TEXT_TYPES.has(meta.type)) {
@@ -73,7 +76,9 @@ export function mapArtifactToContent(
   }
   // mermaid/chart/ui/scene — and, defensively, any type outside the known nine —
   // page through the 256 KiB cap rather than risking a context-blowing read.
-  return cappedText(meta, text, opts.offset ?? 0);
+  const content = cappedText(meta, text, opts.offset ?? 0);
+  if (meta.type === "scene" && meta.assets) content.push({ type: "text", text: assetList(meta.assets) });
+  return content;
 }
 
 function textOf(payload: ArtifactReadPayload): string {
@@ -157,9 +162,20 @@ function assetFacts(meta: ArtifactMeta, opts: ReadOptions): string {
     `size: ${meta.size === undefined ? "unknown" : `${meta.size} bytes`}`,
     ...(meta.up ? [`up: ${meta.up}`] : []),
     ...(meta.description ? [`description: ${meta.description}`] : []),
+    ...usedByLine(opts),
     `deep link: ${opts.deepLink ?? "(deep link unavailable)"}`,
     "The file itself is never sent over MCP.",
   ].join("\n");
+}
+
+function usedByLine({ usedBy }: ReadOptions): string[] {
+  if (!usedBy?.length) return [];
+  return [`used by scenes: ${usedBy.map((s) => `${s.artifact_id} ("${s.title}")`).join(", ")}`];
+}
+
+function assetList(assets: Record<string, string>): string {
+  const lines = Object.entries(assets).map(([name, id]) => `${name}: ${id}`);
+  return ["Assets of this scene (name: artifact_id):", ...lines].join("\n");
 }
 
 function mib(bytes: number): string {

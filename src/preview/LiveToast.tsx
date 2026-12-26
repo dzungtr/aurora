@@ -22,7 +22,7 @@ export function LiveToast({ viewingSessionId, surface }: { viewingSessionId?: st
       setToast({ session_id, count });
     };
     const unsub = onArtifactEvent((evt) => {
-      if (evt.session_id === viewingSessionId) return; // handled by the stack view
+      if (evt.deleted || evt.session_id === viewingSessionId) return; // the latter is the stack view's
       pending.set(evt.session_id, (pending.get(evt.session_id) ?? 0) + 1);
       flush();
     });

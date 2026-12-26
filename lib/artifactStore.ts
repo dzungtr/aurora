@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { sniffAudioMime } from "./audioMime";
 import { cleanMime } from "./mediaMime";
 import { ASSET_MIME, type AssetFormat } from "./assetCheck";
+import { isSceneAssetType, scenesUsing } from "./sceneAssets";
 
 /** Fails a push when base64/url media exceeds the shared size cap. */
 export class MediaSizeCapError extends Error {
@@ -86,6 +87,8 @@ export interface ArtifactMeta {
   format?: AssetFormat;
   /** model assets: which axis of the model points up, for the built-in viewer */
   up?: UpAxis;
+  /** scene artifacts: the artifacts of its session that the code loads, name to artifact_id */
+  assets?: Record<string, string>;
 }
 
 export type UpAxis = "y" | "z";
@@ -135,6 +138,7 @@ export interface PushMarkdownInput {
   channel?: ChannelOptions;
   /** scene artifacts: stored in the metadata */
   description?: string;
+  assets?: Record<string, string>;
 }
 
 export interface PushChartInput {
@@ -315,6 +319,7 @@ export class ArtifactStore {
    * Delete a channel's artifacts whose updated_at is older than
    * `now - retention_days`, except `keepArtifactId`. No-op for ordinary or
    * unknown sessions; never touches other sessions or the session itself.
+   * An asset or image that a remaining scene uses is kept (spec #149, D4).
    * Returns the removed artifact ids (ADR-0009).
    */
   async pruneChannel(sessionId: string, now: string, keepArtifactId: string): Promise<string[]> {
@@ -324,10 +329,16 @@ export class ArtifactStore {
     const days = session.retention_days ?? DEFAULT_CHANNEL_RETENTION_DAYS;
     const cutoff = Date.parse(now) - days * 86_400_000;
     const removed: string[] = [];
-    for (const meta of await this.listArtifacts(sessionId)) {
-      if (meta.artifact_id === keepArtifactId) continue;
-      const updated = Date.parse(meta.updated_at);
-      if (Number.isNaN(updated) || updated >= cutoff) continue;
+    const artifacts = await this.listArtifacts(sessionId);
+    const expired = new Set(
+      artifacts.filter((meta) => {
+        const updated = Date.parse(meta.updated_at);
+        return meta.artifact_id !== keepArtifactId && !Number.isNaN(updated) && updated < cutoff;
+      })
+    );
+    const remaining = artifacts.filter((meta) => !expired.has(meta));
+    for (const meta of expired) {
+      if (isSceneAssetType(meta.type) && scenesUsing(remaining, meta.artifact_id).length > 0) continue;
       await this.removeArtifact(sessionId, meta.artifact_id);
       removed.push(meta.artifact_id);
     }
@@ -452,6 +463,28 @@ export class ArtifactStore {
     return path === null ? null : { format: meta.format, bytes: await Bun.file(path).bytes() };
   }
 
+  /**
+   * The file a scene loads for an artifact it uses: an asset's display file or
+   * an image (spec #149, D1). Null for anything else, and when the file is gone.
+   */
+  async sceneAsset(sessionId: string, artifactId: string): Promise<{ mime: string; bytes: Uint8Array } | null> {
+    const meta = await this.getArtifactMeta(sessionId, artifactId);
+    if (!meta || !isSceneAssetType(meta.type)) return null;
+    if (meta.type === "asset") {
+      const file = await this.assetFile(sessionId, artifactId);
+      return file && { mime: ASSET_MIME[file.format], bytes: file.bytes };
+    }
+    const path = await this.blobPath(sessionId, artifactId);
+    if (path === null) return null;
+    const mime = cleanMime((meta.mime ?? "").split(";")[0]!) ?? "application/octet-stream";
+    return { mime, bytes: await Bun.file(path).bytes() };
+  }
+
+  /** The scenes of a session that use an artifact. */
+  async scenesUsing(sessionId: string, artifactId: string): Promise<ArtifactMeta[]> {
+    return scenesUsing(await this.listArtifacts(sessionId), artifactId);
+  }
+
   /** Absolute path of a media artifact's snapshot blob, or null if none. */
   async blobPath(sessionId: string, artifactId: string): Promise<string | null> {
     const meta = await this.getArtifactMeta(sessionId, artifactId);
@@ -532,6 +565,7 @@ export class ArtifactStore {
     title: string;
     code: string;
     description?: string;
+    assets?: Record<string, string>;
     artifact_id?: string;
     session_title?: string;
   }): Promise<PushResult> {
@@ -564,6 +598,7 @@ export class ArtifactStore {
       created_at: existing?.created_at ?? now,
       updated_at: now,
       ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.assets && Object.keys(input.assets).length > 0 ? { assets: input.assets } : {}),
     };
 
     await mkdir(dir, { recursive: true });

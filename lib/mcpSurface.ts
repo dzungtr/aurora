@@ -39,6 +39,7 @@ import { OpenRouterClient } from "./openrouter";
 import type { JobRegistry } from "./jobRegistry";
 import { resolveReference, type ReferenceInput, type ReferenceModality } from "./referenceResolver";
 import { sniffAudioMime } from "./audioMime";
+import { sceneAssetsError, isSceneAssetType, SCENE_MAX_ASSETS } from "./sceneAssets";
 import { checkScene, SCENE_SOURCE_CAP_BYTES, type SceneError } from "./sceneCheck";
 import type { VideoJobService } from "./videoGeneration";
 import { registerRenderSceneTool } from "./mcpRenderScene";
@@ -738,11 +739,15 @@ function registerReadTools(server: McpServer, store: ArtifactStore, baseUrl: str
         const content = mapArtifactToContent(meta, payload, {
           offset,
           deepLink: deep_link,
+          usedBy: isSceneAssetType(meta.type) ? await store.scenesUsing(session_id, artifact_id) : undefined,
           blobUrl: `${baseUrl}/api/preview/sessions/${encodeURIComponent(session_id)}/artifacts/${encodeURIComponent(artifact_id)}/blob`,
         });
         // Some MCP clients surface only structuredContent and drop content[], so
         // mirror the text there; image bytes are never copied (no text block).
-        const text = content.flatMap((block) => (block.type === "text" ? [block.text] : []));
+        const texts = content.flatMap((block) => (block.type === "text" ? [block.text] : []));
+        // A scene's mirrored text stays its code alone; its assets are a field of their own.
+        const assets = meta.type === "scene" ? meta.assets : undefined;
+        const text = assets ? texts.slice(0, 1) : texts;
         return {
           content,
           structuredContent: {
@@ -754,6 +759,7 @@ function registerReadTools(server: McpServer, store: ArtifactStore, baseUrl: str
             size: meta.size,
             deep_link,
             ...(text.length > 0 ? { text: text.join("\n") } : {}),
+            ...(assets ? { assets } : {}),
           },
         };
       } catch (err) {
@@ -1235,7 +1241,7 @@ The code is a JavaScript module (no TypeScript, no JSX), at most ${SCENE_SOURCE_
 
 import * as THREE from 'three';
 export const duration = 10; // seconds, loops; omit for a static scene
-export default function ({ renderer, width, height }) { // may be async
+export default function ({ renderer, width, height, assets }) { // may be async
   // build with ordinary Three.js
   return {
     scene, // THREE.Scene
@@ -1249,8 +1255,18 @@ Rules:
 - aurora owns the renderer, canvas, clock and resizing: do not create a renderer, add elements or start an animation loop.
 - Every loop must end: an endless loop freezes the human's whole aurora tab.
 - update(t) must compute the whole scene from t alone; never accumulate state between frames, or moments cannot be shown out of order.
-- Import only 'three' and 'three/addons/*'. The scene has no network: no remote textures, fonts or models (data: and blob: images work; await them in the default export). Large data: URLs can fail a headless render, so for images over a few MB use THREE.CanvasTexture or a blob: URL.
-- Push the same artifact_id to fix or update a scene. It replaces title, description and code.`;
+- Import only 'three' and 'three/addons/*'. The scene has no network: no remote textures, fonts or models, only the assets you pass (data: and blob: images work; await them in the default export). Large data: URLs can fail a headless render, so for images over a few MB use THREE.CanvasTexture or a blob: URL.
+- Push the same artifact_id to fix or update a scene. It replaces title, description, code and assets (left out means none).
+
+assets lets the code load files already in this session: push_asset models and lighting, and push_image pictures as textures. Pass assets: { ship: "<artifact_id>" } and load each name from its URL with an ordinary Three.js loader:
+
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+export default async function ({ assets }) {
+  const { scene: ship } = await new GLTFLoader().loadAsync(assets.ship);
+  // ...
+}
+
+At most ${SCENE_MAX_ASSETS} assets and ${DEFAULT_MEDIA_SIZE_CAP / 1048576} MiB in total; names are JavaScript identifiers. A scene can load only what it declares. Replacing an asset (same artifact_id) changes every scene using it; a deleted one makes the scene show an error.`;
 
 const RENDER_NEXT_STEP =
   "Call render_scene with this session_id and artifact_id to see stills and runtime errors before saying it works.";
@@ -1265,7 +1281,8 @@ function registerPushSceneTool(
   store: ArtifactStore,
   baseUrl: string,
   liveBus: LiveBus | undefined,
-  canRender: boolean
+  canRender: boolean,
+  assetCap: number
 ) {
   server.registerTool(
     "push_scene",
@@ -1280,22 +1297,32 @@ function registerPushSceneTool(
           .string()
           .optional()
           .describe("What the scene shows; search finds a scene by its title and this, never by its code"),
+        assets: z
+          .record(z.string(), ID_SCHEMA)
+          .optional()
+          .describe("Files the code loads: name to artifact_id of an asset or image in this session"),
         artifact_id: OPTIONAL_ID_SCHEMA,
         session_title: SESSION_TITLE_SCHEMA,
       },
     },
-    async ({ session_id, title, code, description, artifact_id, session_title }) => {
+    async ({ session_id, title, code, description, assets, artifact_id, session_title }) => {
       try {
         const check = checkScene(code);
         if (!check.ok) return toolError(sceneErrorText(check.errors));
-        const result = await store.pushScene({ session_id, title, code, description, artifact_id, session_title });
+        const refusal = assets && (await sceneAssetsError(store, session_id, assets, assetCap));
+        if (refusal) return toolError(`${refusal} Nothing was stored.`);
+        const result = await store.pushScene({ session_id, title, code, description, assets, artifact_id, session_title });
         liveBus?.broadcast(artifactEvent(result));
         const { artifact, created } = result;
         const deep_link = `${baseUrl}${sessionPath(session_id)}`;
         const text =
           `${created ? "Pushed" : "Replaced"} scene artifact ${artifact.artifact_id} in session ${session_id}. ` +
           "It has not been rendered: only syntax and imports were checked" +
-          (canRender ? `. ${RENDER_NEXT_STEP}` : ", and no visual check is available, so ask the human to look.") +
+          (!canRender
+            ? ", and no visual check is available, so ask the human to look."
+            : artifact.assets
+              ? ". render_scene does not load assets yet, so ask the human to look."
+              : `. ${RENDER_NEXT_STEP}`) +
           ` Deep link: ${deep_link}`;
         return {
           content: [{ type: "text" as const, text }],
@@ -1518,7 +1545,7 @@ export async function handleMcpRequest(
 
   registerPushUiTool(server, store, baseUrl, liveBus);
   registerPushAssetTool(server, store, baseUrl, mediaSizeCap, liveBus);
-  registerPushSceneTool(server, store, baseUrl, liveBus, renderScene !== undefined);
+  registerPushSceneTool(server, store, baseUrl, liveBus, renderScene !== undefined, mediaSizeCap);
   if (renderScene) registerRenderSceneTool(server, store, renderScene);
 
   registerReadTools(server, store, baseUrl);

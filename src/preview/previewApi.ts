@@ -28,6 +28,8 @@ export interface ArtifactMeta {
   /** asset artifacts: the stored file's format and size in bytes */
   format?: string;
   size?: number;
+  /** scene artifacts: the artifacts the scene loads, name to artifact_id */
+  assets?: Record<string, string>;
 }
 
 export interface Artifact extends ArtifactMeta {

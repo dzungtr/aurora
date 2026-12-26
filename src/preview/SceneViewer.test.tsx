@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { installDom } from "../test/dom";
 import { SceneViewer } from "./SceneViewer";
 import type { Artifact } from "./previewApi";
+import type { ArtifactEvent } from "../../lib/liveBus";
 
 const artifact = {
   session_id: "s1",
@@ -329,5 +330,32 @@ describe("SceneViewer and a scene that lies", () => {
     await mount();
     await fromPage({ type: "error", message: { toString: null, valueOf: null } });
     expect(host.textContent).toContain("Unknown error");
+  });
+});
+
+describe("SceneViewer with assets", () => {
+  test("reloads the scene when an asset it uses is replaced or deleted, and only then", async () => {
+    const listeners = new Set<(event: ArtifactEvent) => void>();
+    const events = (listener: (event: ArtifactEvent) => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    };
+    const uses = { ...artifact, assets: { ship: "m1" } };
+    await act(async () => root.render(<SceneViewer artifact={uses} events={events} />));
+    const emit = (event: ArtifactEvent) => act(async () => listeners.forEach((listener) => listener(event)));
+
+    let loaded = frame();
+    await emit({ event: "updated", session_id: "s1", artifact_id: "other" });
+    await emit({ event: "updated", session_id: "s2", artifact_id: "m1" });
+    expect(frame()).toBe(loaded);
+    for (const event of [
+      { event: "updated" },
+      { event: "updated", deleted: true },
+      { event: "pushed" },
+    ] as const) {
+      await emit({ ...event, session_id: "s1", artifact_id: "m1" });
+      expect(frame()).not.toBe(loaded);
+      loaded = frame();
+    }
   });
 });

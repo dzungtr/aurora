@@ -494,5 +494,11 @@ describe("scene page assets", () => {
     expect(received).toBeUndefined();
     expect(sent.map((m) => m.type)).toEqual(["error"]);
     expect(sent[0].message).toContain('"keel"');
+    expect(sent[0].message).toContain("is missing");
+  });
+
+  it("says when an asset is there but could not be loaded", async () => {
+    const { sent } = await loadAssets({ ship: "/a" }, { "/a": new Response("", { status: 500 }) });
+    expect(sent[0].message).toContain('"ship" could not be loaded (HTTP 500)');
   });
 });
