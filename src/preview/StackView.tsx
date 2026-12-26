@@ -96,9 +96,11 @@ export function StackView({ sessionId, artifactId }: StackViewProps) {
     void deleteArtifact(id);
   };
 
-  const openStandalone = () => {
-    if (!current) return;
-    window.open(previewUrl(sessionId, current.artifact_id), "_blank", "noopener,noreferrer");
+  // The whole document goes fullscreen and CSS hides the chrome: this component
+  // remounts on every navigation, which would drop an element of its own out of
+  // fullscreen when "Follow latest" advances.
+  const openFullscreen = () => {
+    document.documentElement.requestFullscreen?.().catch(() => {});
   };
 
   const sessionMeta = sessions?.find((s) => s.session_id === sessionId);
@@ -201,8 +203,8 @@ export function StackView({ sessionId, artifactId }: StackViewProps) {
                   <Icon name="uil:angle-right" size={18} />
                 </button>
               </div>
-              <button className="aur-stack3__iconbtn" onClick={openStandalone} title="Open standalone">
-                <Icon name="uil:external-link-alt" size={15} />
+              <button className="aur-stack3__iconbtn" onClick={openFullscreen} title="Fullscreen (Esc to exit)" aria-label="Fullscreen">
+                <Icon name="uil:expand-arrows-alt" size={15} />
               </button>
             </div>
           )}

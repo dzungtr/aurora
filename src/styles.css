@@ -662,6 +662,13 @@
 .aur-stack3__stageinner { min-height: 100%; animation: aur-slide-in .22s ease-out; }
 @keyframes aur-slide-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
 
+/* Fullscreen: only the open artifact stays */
+:root:fullscreen :is(.aur-preview__top, .aur-stack3__rail, .aur-stack3__strip, .aur-stack3__sessionhead, .aur-stack3__toolbar, .aur-stack3__side) { display: none; }
+:root:fullscreen .aur-stack3__stageinner { display: flex; flex-direction: column; }
+:root:fullscreen .aur-stack3__stageinner > * { flex: 1 0 auto; }
+:root:fullscreen .aur-stack3__cardbox:has(> .aur-chart) { display: flex; flex-direction: column; }
+:root:fullscreen .aur-stack3__cardbox > .aur-chart { flex: 1; height: auto; }
+
 /* ========================== Feed (/feed) ====================== */
 
 .aur-feed__tabs {
